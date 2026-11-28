@@ -7,6 +7,8 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/publish-catalog-views.yml'
+      - 'scripts/render_catalog_views.py'
+      - 'scripts/import_catalog.py'
 permissions:
   contents: write
   pages: write
