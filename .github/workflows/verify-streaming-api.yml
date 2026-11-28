@@ -39,7 +39,9 @@ jobs:
         run: |
           python3 - <<'PY'
           import os, json, urllib.request, urllib.parse, urllib.error
-          key = os.environ.get("OMDB_API_KEY", "")
+          key = os.environ.get("OMDB_API_KEY", "").strip()
+          if key.startswith(("http://", "https://")):
+              key = urllib.parse.parse_qs(urllib.parse.urlsplit(key).query).get("apikey", [""])[0].strip()
           if not key:
               raise SystemExit("OMDB_API_KEY is not configured in repository secrets.")
           url = "https://www.omdbapi.com/?" + urllib.parse.urlencode({"i": "tt3896198", "apikey": key})
@@ -64,12 +66,13 @@ jobs:
         run: |
           python3 - <<'PY'
           import os, json, urllib.request, urllib.parse, urllib.error
-          key = os.environ.get("TMDB_API_KEY", "")
+          key = os.environ.get("TMDB_API_KEY", "").strip()
           if not key:
               raise SystemExit("TMDB_API_KEY is not configured in repository secrets.")
-          url = "https://api.themoviedb.org/3/movie/550?" + urllib.parse.urlencode({"api_key": key})
+          url = "https://api.themoviedb.org/3/movie/550"
+          req = urllib.request.Request(url, headers={"Authorization": "Bearer " + key}) if key.count(".") == 2 else urllib.request.Request(url + "?" + urllib.parse.urlencode({"api_key": key}))
           try:
-              with urllib.request.urlopen(url, timeout=30) as response:
+              with urllib.request.urlopen(req, timeout=30) as response:
                   data = json.load(response)
           except urllib.error.HTTPError as exc:
               raise SystemExit(f"TMDB returned HTTP {exc.code}") from None
@@ -78,4 +81,44 @@ jobs:
           if data.get("id") != 550 or not data.get("title"):
               raise SystemExit("Unexpected TMDB response.")
           print("TMDB authentication and metadata lookup verified.")
+          PY
+      - name: Verify Netflix Greece catalog pagination
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.parse, urllib.error
+          key = os.environ.get("MOTN_API_KEY", "").strip()
+          if not key:
+              raise SystemExit("Streaming key missing.")
+          base = "https://api.movieofthenight.com/v4/shows/search/filters?"
+          params = {"country":"gr","catalogs":"netflix.subscription","series_granularity":"show"}
+          def page():
+              req = urllib.request.Request(base + urllib.parse.urlencode(params), headers={"X-API-Key":key,"Accept":"application/json"})
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as res:
+                      return json.load(res)
+              except urllib.error.HTTPError as exc:
+                  raise SystemExit(f"Catalog search returned HTTP {exc.code}") from None
+              except Exception:
+                  raise SystemExit("Catalog search request failed.") from None
+          first = page()
+          shows = first.get("shows")
+          if not isinstance(shows, list) or not shows or not isinstance(first.get("hasMore"), bool):
+              raise SystemExit("Missing catalog records or pagination flag.")
+          ids = {x.get("id") for x in shows if x.get("id")}
+          if not ids:
+              raise SystemExit("No stable show IDs.")
+          print("Catalog first page count:",len(shows))
+          if first["hasMore"]:
+              if not first.get("nextCursor"):
+                  raise SystemExit("Missing pagination cursor.")
+              params["cursor"] = first["nextCursor"]
+              second = page()
+              rows = second.get("shows")
+              if not isinstance(rows,list) or not rows:
+                  raise SystemExit("Second catalog page empty.")
+              print("Catalog second page count:",len(rows))
+              if not ({x.get("id") for x in rows} - ids):
+                  raise SystemExit("Pagination repeated the same records.")
+          print("Netflix Greece catalog retrieval verified; sample only, no data exported.")
           PY
