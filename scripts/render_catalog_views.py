@@ -167,7 +167,12 @@ def refresh_netflix(pages, daily_budget):
                         value=attr(existing.split(">",1)[0],name)
                         if value: rendered=rendered.replace("<article ",'<article '+name+'="'+esc(value)+'" ',1)
                     greek_desc=re.search(r'<p class="description-el">[^<]*</p>',existing)
-                    if greek_desc: rendered=rendered.replace("</article>",greek_desc[0]+"</article>",1)
+                    old_desc=re.search(r'<p class="description">([^<]*)</p>',existing)
+                    same_desc=bool(old_desc and html.unescape(old_desc[1])==str(t.get("description") or ""))
+                    if greek_desc and (same_desc or attr(existing.split(">",1)[0],"data-description-el-source")=="tmdb"):
+                        rendered=rendered.replace("</article>",greek_desc[0]+"</article>",1)
+                    elif greek_desc:
+                        rendered=re.sub(r'\sdata-description-el-source="[^"]*"','',rendered,count=1)
                 rows[ident]=rendered
             used+=1
             cursor=next_cursor or ""
@@ -208,6 +213,13 @@ def refresh_netflix(pages, daily_budget):
     for lang in ("en","ko"):
         for suffix in ("cursor","done"):
             name="data-lang-"+lang+"-"+suffix
+            value=attr(main_tag,name)
+            if value: tag=tag[:-1]+' '+name+'="'+esc(value)+'">'
+    # Preserve language scan checkpoints during an incomplete catalog refresh.
+    # After authoritative membership changes, recheck the language subsets.
+    if not exhausted:
+        checkpoints=("data-lang-ko-done","data-lang-ko-cursor","data-lang-en-done","data-lang-en-cursor")
+        for name in checkpoints:
             value=attr(main_tag,name)
             if value: tag=tag[:-1]+' '+name+'="'+esc(value)+'">'
     shell=shell.replace("<main>\n</main>",tag+"\n"+"\n".join(rows.values())+"\n</main>")
