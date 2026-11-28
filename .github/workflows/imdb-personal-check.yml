@@ -48,3 +48,50 @@ jobs:
           except Exception as e:
               print("IMDb connectivity check unavailable:", type(e).__name__)
           PY
+      - name: Diagnose catalog coverage and OMDb access safely
+        env:
+          OMDB_API_KEY: ${{ secrets.OMDB_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import re, json, os, urllib.request, urllib.parse, urllib.error
+          from pathlib import Path
+          from html.parser import HTMLParser
+          class Catalog(HTMLParser):
+              def __init__(self):
+                  super().__init__(); self.total=0; self.missing=0; self.current=None; self.field=""; self.title=""; self.rating=""
+              def handle_starttag(self,tag,attrs):
+                  a=dict(attrs)
+                  if tag=="article": self.current=a.get("data-title-id",""); self.title=""; self.rating=""
+                  if self.current is not None:
+                      if tag=="h2": self.field="title"
+                      if "rating" in a.get("class","").split(): self.field="rating"
+              def handle_data(self,data):
+                  if self.field=="title": self.title+=data
+                  elif self.field=="rating": self.rating+=data
+              def handle_endtag(self,tag):
+                  if tag in ("h2","span","p","div"): self.field=""
+                  if tag=="article" and self.current is not None:
+                      self.total+=1
+                      if not re.fullmatch(r"\d+(?:\.\d+)?",self.rating.strip()): self.missing+=1
+                      if self.title.strip().lower()=="sneaky pete":
+                          print("Sneaky Pete catalog ID correct:", self.current=="tt5011816")
+                      self.current=None; self.field=""
+          p=Catalog(); p.feed(Path("catalog-view.html").read_text(encoding="utf-8"))
+          print("Catalog article count:",p.total,"missing or unrecognized rating field:",p.missing)
+          key=os.getenv("OMDB_API_KEY","").strip()
+          if key.startswith(("https://","http://")): key=urllib.parse.parse_qs(urllib.parse.urlsplit(key).query).get("apikey",[""])[0].strip()
+          if not key: print("OMDb credential absent")
+          else:
+              try:
+                  url="https://www.omdbapi.com/?"+urllib.parse.urlencode({"i":"tt5011816","apikey":key})
+                  with urllib.request.urlopen(url,timeout=25) as r: status=r.status; payload=json.load(r)
+              except urllib.error.HTTPError as e:
+                  status=e.code
+                  try: payload=json.loads(e.read())
+                  except Exception: payload={}
+              except Exception:
+                  status=0; payload={}
+              err=str(payload.get("Error","")).lower()
+              reason="quota" if "limit" in err or "quota" in err else "credential" if "key" in err else "other" if err else "none"
+              print("OMDb HTTP:",status,"reason category:",reason,"valid rating returned:",bool(re.fullmatch(r"\d+(?:\.\d+)?",str(payload.get("imdbRating","")))))
+          PY
