@@ -6,7 +6,7 @@ import re
 import time
 import uuid
 from pathlib import Path
-from import_catalog import scan, metadata, motn, Stop, request, OMDB_KEY, spoken_languages
+from import_catalog import scan, metadata, motn, Stop, request, OMDB_KEY, spoken_languages, production_countries
 from urllib.parse import urlsplit
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -27,6 +27,7 @@ def render(name,items):
         if link: out.append('<a class="watch" href="'+esc(link)+'">Προβολή στην πλατφόρμα</a>')
         out.append('<p>Διάρκεια: <span class="watch-minutes">'+esc(t.get("watchMinutes") or "")+'</span> λεπτά'+(' (εκτίμηση πλήρους σειράς)' if t["type"]=="SHOW" else '')+'</p>')
         out.append('<p>Γλώσσες: <span class="languages">'+esc(" · ".join(t.get("languages",[])))+'</span></p>')
+        out.append('<p>Χώρες παραγωγής: <span class="countries">'+esc(" · ".join(t.get("countries",[])))+'</span></p>')
         out.append('</article>')
     out.append('</main><footer><p>Streaming availability information provided by <a href="https://www.movieofthenight.com/about/api">Streaming Availability API by Movie of the Night</a>. IMDb ratings via <a href="https://www.omdbapi.com/">OMDb API</a> (non-commercial use; <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a>). Independent non-commercial app.</p></footer></body></html>')
     return "\n".join(out)+"\n"
@@ -83,6 +84,7 @@ def article(t,cycle,rating_checked=False):
     parts.append('<p>Κατηγορία: <span class="kind">'+('Ταινία' if t["type"]=="MOVIE" else 'Σειρά')+'</span> · <span class="year">'+esc(t["year"])+'</span></p><p>IMDb: <span class="rating">'+esc(t["rating"] if t["rating"] is not None else "—")+'</span></p><p>Genre: <span class="genres">'+esc(" · ".join(t["genres"]))+'</span></p><p>Πλατφόρμες: <span class="platforms">Netflix</span></p><p class="description">'+esc(t["description"])+'</p>')
     if link: parts.append('<a class="watch" href="'+esc(link)+'">Προβολή στην πλατφόρμα</a>')
     parts.append('<p>Γλώσσες: <span class="languages">'+esc(" · ".join(t.get("languages",[])))+'</span></p>')
+    parts.append('<p>Χώρες παραγωγής: <span class="countries">'+esc(" · ".join(t.get("countries",[])))+'</span></p>')
     parts.append('<p>Διάρκεια: <span class="watch-minutes">'+esc(t.get("watchMinutes") or "")+'</span> λεπτά</p></article>')
     return "\n".join(parts)
 
@@ -157,13 +159,16 @@ def refresh_netflix(pages, daily_budget):
                 if existing and not t.get("languages"):
                     m=re.search(r'class="languages">([^<]*)</span>',existing)
                     if m: t["languages"]=[x.strip() for x in html.unescape(m[1]).split(" · ") if x.strip()]
+                if existing and not t.get("countries"):
+                    m=re.search(r'class="countries">([^<]*)</span>',existing)
+                    if m: t["countries"]=[x.strip() for x in html.unescape(m[1]).split(" · ") if x.strip()]
                 t["id"]=ident
                 t["imdb"]=imdb if re.fullmatch(r"tt\d+",imdb) else ""
                 t["link"]=next((o.get("link") for o in links if o.get("link")),"")
                 checked=checked or bool(t['rating'] is not None) or attr(existing.split('>',1)[0],'data-rating-checked')=='true'
                 rendered=article(t,cycle,checked)
                 if existing:
-                    for name in ("data-original-language","data-tmdb-checked","data-description-el-source"):
+                    for name in ("data-original-language","data-tmdb-checked","data-description-el-source","data-country-checked","data-language-checked"):
                         value=attr(existing.split(">",1)[0],name)
                         if value: rendered=rendered.replace("<article ",'<article '+name+'="'+esc(value)+'" ',1)
                     greek_desc=re.search(r'<p class="description-el">[^<]*</p>',existing)
@@ -247,7 +252,9 @@ def enrich_missing(budget, filename="catalog-view.html"):
         language_known=bool(re.search(r'class="languages">[^<\s][^<]*</span>',row))
         language_checked=attr(header,"data-language-checked")=="true"
         rating_known=bool(re.search(r'class="rating">[0-9.]+</span>',row)) or attr(header,"data-rating-checked")=="true"
-        if budget[0]<=0 or not re.fullmatch(r"tt\d+",ident) or (rating_known and (language_known or language_checked)): return row
+        country_known=bool(re.search(r'class="countries">[^<\s][^<]*</span>',row))
+        country_checked=attr(header,"data-country-checked")=="true"
+        if budget[0]<=0 or not re.fullmatch(r"tt\d+",ident) or (rating_known and (language_known or language_checked) and (country_known or country_checked)): return row
         budget[0]-=1
         try:
             data=request("https://www.omdbapi.com/",{"i":ident,"apikey":OMDB_KEY})
@@ -261,6 +268,15 @@ def enrich_missing(budget, filename="catalog-view.html"):
                 budget[0]=0
                 return row
         if data.get("Response")=="True" and data.get("imdbID")==ident:
+            countries=production_countries(data)
+            if countries:
+                value=esc(" · ".join(countries))
+                if 'class="countries"' in row:
+                    row=re.sub(r'(<span class="countries">)[^<]*(</span>)',lambda x:x[1]+value+x[2],row,count=1)
+                else:
+                    row=row.replace("</article>",'<p>Χώρες παραγωγής: <span class="countries">'+value+'</span></p></article>',1)
+            row=re.sub(r'(<article\b[^>]*?)\sdata-country-checked="[^"]*"',r'\1',row,count=1)
+            row=row.replace("<article ",'<article data-country-checked="true" ',1) if row.startswith("<article ") else row.replace("<article>",'<article data-country-checked="true">',1)
             languages=spoken_languages(data)
             if languages:
                 value=esc(" · ".join(languages))
