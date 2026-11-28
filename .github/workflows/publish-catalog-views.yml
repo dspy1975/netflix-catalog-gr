@@ -1,0 +1,41 @@
+name: Publish selected catalog views
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 6 * * 1'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/publish-catalog-views.yml'
+permissions:
+  contents: write
+  pages: write
+concurrency:
+  group: catalog-publication
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      MOTN_API_KEY: ${{ secrets.MOTN_API_KEY }}
+      OMDB_API_KEY: ${{ secrets.OMDB_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate bounded, attributed web pages
+        run: |
+          python3 -m py_compile scripts/import_catalog.py scripts/render_catalog_views.py
+          python3 scripts/render_catalog_views.py
+      - name: Commit rendered web pages only
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add catalog-view.html other-view.html
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Refresh selected Watch Catalog GR titles"
+          git pull --rebase origin main
+          git push origin HEAD:main
+      - name: Request Pages rebuild
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/${GITHUB_REPOSITORY}/pages/builds" --silent
