@@ -502,7 +502,7 @@ def refresh_recent():
     last=attr(head,"data-recent-checked-at")
     if last:
         try:
-            if now-dt.datetime.fromisoformat(last)<dt.timedelta(days=7): return
+            if now-dt.datetime.fromisoformat(last)<dt.timedelta(hours=20): return
         except ValueError: pass
     cutoff=int((now-dt.timedelta(days=14)).timestamp())
     latest={}

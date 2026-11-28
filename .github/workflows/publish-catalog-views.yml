@@ -68,6 +68,20 @@ jobs:
         run: |
           python3 -m py_compile scripts/import_catalog.py scripts/render_catalog_views.py
           python3 scripts/render_catalog_views.py --pages 14
+      - name: Verify daily additions and example title
+        run: |
+          PYTHONPATH=scripts python3 - <<'PY'
+          from pathlib import Path
+          import re
+          from render_catalog_views import attr, title_key
+          data=Path('catalog-view.html').read_text(encoding='utf-8')
+          head=re.search(r'<main\b[^>]*>',data).group(0)
+          matches=[a for a in re.findall(r'<article\b[^>]*>[\s\S]*?</article>',data) if title_key(a)=='tt37267166' or '82013434' in a]
+          print('Catalog rows:',data.count('<article'))
+          print('Recent check:',attr(head,'data-recent-checked-at') or 'not recorded')
+          print('The Hunchback Soul of Paris catalog presence:',bool(matches))
+          print('Example title has rating:',any(re.search(r'class="rating">[0-9.]+</span>',a) for a in matches))
+          PY
       - name: Install local Greek translation engine
         continue-on-error: true
         run: |
