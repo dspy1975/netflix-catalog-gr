@@ -1,6 +1,10 @@
 """Build human-readable, attributed catalog views; no raw API response or database export."""
 import datetime as dt
 import html
+import argparse
+import re
+import time
+import uuid
 from pathlib import Path
 from import_catalog import scan, metadata, motn, Stop
 from urllib.parse import urlsplit
@@ -26,11 +30,11 @@ def render(name,items):
     out.append('</main><footer><p>Streaming availability information provided by <a href="https://www.movieofthenight.com/about/api">Streaming Availability API by Movie of the Night</a>. IMDb ratings via <a href="https://www.omdbapi.com/">OMDb API</a> (non-commercial use; <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a>). Independent non-commercial app.</p></footer></body></html>')
     return "\n".join(out)+"\n"
 
-def main():
+def refresh_other():
     country=motn("countries/gr",{})
     services=country.get("services",{})
     available=set(services) if isinstance(services,dict) else {x.get("id") for x in services if isinstance(x,dict)}
-    wanted=["netflix","disney","apple","prime","mubi","curiosity","crunchyroll","zee5","max"]
+    wanted=["disney","apple","prime","mubi","curiosity","crunchyroll","zee5","hbo"]
     if "netflix" not in available: raise Stop("Netflix missing from provider")
     rows={}; memberships={}
     for sid in wanted:
@@ -39,10 +43,8 @@ def main():
         if not batch: continue
         rows.update(batch); memberships[sid]=set(batch)
         print(sid, len(batch), "titles;",pages,"pages")
-    if not memberships.get("netflix"): raise Stop("No Netflix titles")
     budget=[250]
     records={k:metadata(v,budget) for k,v in rows.items()}
-    netflix={records[k]["imdb"]:records[k] for k in memberships["netflix"] if records[k]["imdb"]}
     other={}
     for sid,ids in memberships.items():
         if sid=="netflix": continue
@@ -54,11 +56,145 @@ def main():
             options=rows[k].get("streamingOptions",{}).get("gr",[])
             link=next((o["link"] for o in options if o.get("type")=="subscription" and o.get("service",{}).get("id")!="netflix" and o.get("link")),"")
             other[t["imdb"]]=dict(t,platforms=platforms,link=link)
-    if not netflix or not other: raise Stop("Refusing empty view")
-    outputs={"catalog-view.html":render("Netflix Ελλάδας",netflix.values()),"other-view.html":render("Worth Watching – From Other Platforms",other.values())}
+    if not other: raise Stop("Refusing empty other-platform view")
+    outputs={"other-view.html":render("Worth Watching – From Other Platforms",other.values())}
     for name,markup in outputs.items():
         tmp=ROOT/(name+".tmp");tmp.write_text(markup,encoding="utf-8");tmp.replace(ROOT/name)
-    print("Rendered",len(netflix),"Netflix titles and",len(other),"other titles rated 7+. Partial views only.")
+    print("Rendered",len(other),"other titles rated 7+. Partial view only.")
+
+# Resume the existing, human-facing Netflix page; do not export raw API responses.
+def attr(markup,name):
+    m=re.search(r'\b'+re.escape(name)+r'="([^"]*)"',markup)
+    return html.unescape(m.group(1)) if m else ""
+
+def title_key(article):
+    return attr(article.split(">",1)[0],"data-title-id") or (re.search(r'imdb\.com/title/(tt\d+)',article) or ["",""])[1]
+
+def article(t,cycle):
+    ident=t["id"]
+    imdb=t.get("imdb","")
+    poster=safe_url(t["poster"])
+    link=safe_url(t["link"])
+    title=esc(t["title"])
+    heading=('<a class="imdb" href="https://www.imdb.com/title/'+esc(imdb)+'/">'+title+'</a>') if re.fullmatch(r"tt\d+",imdb or "") else title
+    parts=['<article data-title-id="'+esc(ident)+'" data-cycle="'+esc(cycle)+'"><h2>'+heading+'</h2>']
+    if poster: parts.append('<img loading="lazy" alt="'+title+'" src="'+esc(poster)+'">')
+    parts.append('<p>Κατηγορία: <span class="kind">'+('Ταινία' if t["type"]=="MOVIE" else 'Σειρά')+'</span> · <span class="year">'+esc(t["year"])+'</span></p><p>IMDb: <span class="rating">'+esc(t["rating"] if t["rating"] is not None else "—")+'</span></p><p>Genre: <span class="genres">'+esc(" · ".join(t["genres"]))+'</span></p><p>Πλατφόρμες: <span class="platforms">Netflix</span></p><p class="description">'+esc(t["description"])+'</p>')
+    if link: parts.append('<a class="watch" href="'+esc(link)+'">Προβολή στην πλατφόρμα</a>')
+    parts.append('<p>Διάρκεια: <span class="watch-minutes">'+esc(t.get("watchMinutes") or "")+'</span> λεπτά</p></article>')
+    return "\n".join(parts)
+
+def refresh_netflix(pages):
+    path=ROOT/"catalog-view.html"
+    previous=path.read_text(encoding="utf-8") if path.exists() else ""
+    main_tag=(re.search(r'<main\b[^>]*>',previous) or [""])[0]
+    old={title_key(a):a for a in re.findall(r'<article\b[^>]*>[\s\S]*?</article>',previous) if title_key(a)}
+    rows=dict(old)
+    cycle=attr(main_tag,"data-cycle") or uuid.uuid4().hex
+    cursor=attr(main_tag,"data-cursor")
+    baseline=int(attr(main_tag,"data-baseline") or "0")
+    completed_at=attr(main_tag,"data-completed-at")
+    complete=attr(main_tag,"data-complete")=="true"
+    in_progress=attr(main_tag,"data-in-progress")=="true"
+    now=dt.datetime.now(dt.timezone.utc)
+    if complete and not in_progress:
+        if completed_at and now-dt.datetime.fromisoformat(completed_at)<dt.timedelta(days=7):
+            print("Netflix source scan complete; next refresh due seven days after completion.")
+            return
+        cycle=uuid.uuid4().hex
+        cursor=""
+        baseline=len(old)
+        in_progress=True
+    if not complete and not in_progress:
+        in_progress=True
+    used=0
+    budget=[pages*20]
+    exhausted=False
+    seen_cursors={cursor} if cursor else set()
+    blocked=""
+    for _ in range(pages):
+        params={"country":"gr","catalogs":"netflix.subscription","series_granularity":"show"}
+        if cursor: params["cursor"]=cursor
+        try:
+            data=motn("shows/search/filters",params)
+            shows=data.get("shows")
+            has_more=data.get("hasMore")
+            if not isinstance(shows,list) or not isinstance(has_more,bool):
+                raise Stop("Invalid Netflix page")
+            next_cursor=data.get("nextCursor") if has_more else ""
+            if has_more and (not shows or not next_cursor or next_cursor in seen_cursors):
+                raise Stop("Pagination did not advance")
+            for show in shows:
+                sid=show.get("id")
+                if not sid: raise Stop("Missing stable source ID")
+                options=show.get("streamingOptions",{}).get("gr",[])
+                links=[o for o in options if o.get("type")=="subscription" and o.get("service",{}).get("id")=="netflix"]
+                if not links: continue
+                imdb=show.get("imdbId") or ""
+                ident=imdb if re.fullmatch(r"tt\d+",imdb) else "motn:"+str(sid)
+                existing=rows.get(ident,"")
+                if existing and attr(existing.split(">",1)[0],"data-cycle")==cycle: continue
+                t=metadata(show,budget)
+                t["id"]=ident
+                t["imdb"]=imdb if re.fullmatch(r"tt\d+",imdb) else ""
+                t["link"]=next((o.get("link") for o in links if o.get("link")),"")
+                rows[ident]=article(t,cycle)
+            used+=1
+            cursor=next_cursor or ""
+            if not has_more:
+                exhausted=True
+                break
+            seen_cursors.add(cursor)
+            time.sleep(.25)
+        except Stop as exc:
+            blocked=str(exc)
+            print("Netflix scan paused:",blocked)
+            break
+    current={k:a for k,a in rows.items() if attr(a.split(">",1)[0],"data-cycle")==cycle}
+    if exhausted:
+        if not current or (baseline and len(current)<0.85*baseline):
+            blocked="Anomalous catalog reduction; previous titles retained."
+            print(blocked)
+            exhausted=False
+            cursor=""
+            cycle=uuid.uuid4().hex
+        else:
+            rows=current
+            complete=True
+            in_progress=False
+            completed_at=now.isoformat()
+            baseline=len(rows)
+    if not rows or (not used and rows==old and blocked):
+        raise Stop(blocked or "No Netflix rows")
+    shell=render("Netflix Ελλάδας",[])
+    if complete and not in_progress:
+        label="Πλήρης ανάκτηση από την πηγή — όχι εγγύηση απόλυτης κάλυψης Netflix."
+    elif complete:
+        label="Προηγούμενος πλήρης κατάλογος — νέος έλεγχος σε εξέλιξη."
+    else:
+        label="Σταδιακή εισαγωγή πραγματικών τίτλων — όχι ακόμη πλήρης κατάλογος."
+    shell=shell.replace("Μερική επιλογή πραγματικών τίτλων — όχι πλήρης κατάλογος.",label)
+    tag='<main data-cycle="'+esc(cycle)+'" data-cursor="'+esc(cursor)+'" data-baseline="'+str(baseline)+'" data-completed-at="'+esc(completed_at)+'" data-complete="'+str(complete).lower()+'" data-in-progress="'+str(in_progress).lower()+'">'
+    shell=shell.replace("<main>\n</main>",tag+"\n"+"\n".join(rows.values())+"\n</main>")
+    if shell.count("<article")!=len(rows): raise Stop("Rendered row-count mismatch")
+    tmp=path.with_suffix(".tmp")
+    tmp.write_text(shell,encoding="utf-8")
+    tmp.replace(path)
+    print("Netflix titles published:",len(rows),"pages processed:",used,"scan exhausted:",exhausted,"rating calls:",pages*20-budget[0])
+    if blocked: print("Partial progress retained; no unverified removals.")
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument("--pages",type=int,default=14)
+    p.add_argument("--other",action="store_true")
+    args=p.parse_args()
+    if not 1<=args.pages<=14: raise Stop("Daily scan budget exceeded")
+    refresh_netflix(args.pages)
+    if args.other:
+        try: refresh_other()
+        except Stop as exc: print("Other catalog retained:",str(exc))
+
+
 if __name__=="__main__":
     try: main()
     except Stop as exc: raise SystemExit(str(exc)) from None
