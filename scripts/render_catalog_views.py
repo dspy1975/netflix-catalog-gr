@@ -317,7 +317,7 @@ def localize_catalogs(limit=280):
             if attr(main,"data-lang-"+lang+"-done")=="true": continue
             cursor=attr(main,"data-lang-"+lang+"-cursor")
             seen={cursor} if cursor else set()
-            for _ in range(14):
+            for _ in range(500):
                 params={"country":"gr","catalogs":"netflix.subscription","series_granularity":"show","show_original_language":lang}
                 if cursor: params["cursor"]=cursor
                 try:
@@ -356,13 +356,16 @@ def localize_catalogs(limit=280):
             desc=get_span(a,"description")
             el=get_span(a,"description-el")
             header=a.split(">",1)[0]
-            if (desc and not greek(desc) and not el) or not attr(header,"data-original-language"):
+            if (desc and not greek(desc) and not el) or (key and not attr(header,"data-original-language") and attr(header,"data-tmdb-checked")!="true"):
                 work.append((p,i))
     # Prioritize the best-known titles; do not infer an original language from a translated plot.
     def priority(pair):
         a=articles[pair[0]][pair[1]]
-        try: return -float(get_span(a,"rating"))
-        except ValueError: return 1
+        desc=get_span(a,"description")
+        needs_translation=bool(desc and not greek(desc) and not get_span(a,"description-el"))
+        try: score=-float(get_span(a,"rating"))
+        except ValueError: score=1
+        return (not needs_translation,score)
     work.sort(key=priority)
     translate=[]
     for p,i in work[:limit]:
