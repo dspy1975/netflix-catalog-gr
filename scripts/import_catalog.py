@@ -74,17 +74,24 @@ def scan(catalog, limit):
         time.sleep(0.25)
     return rows,False,limit
 
+def spoken_languages(data):
+    raw=data.get("Language","")
+    if not isinstance(raw,str): return []
+    return list(dict.fromkeys(x.strip() for x in raw.split(",") if x.strip() and x.strip().lower() not in {"n/a","unknown","none","—"}))
+
 def metadata(show, rating_budget):
     imdb = show.get("imdbId","")
     rating = None
     votes = None
     omdb_runtime = None
+    languages = []
     if re.fullmatch(r"tt\d+",imdb or "") and rating_budget[0]>0:
         if not OMDB_KEY:
             raise Stop("OMDB_API_KEY missing")
         rating_budget[0]-=1
         data = request("https://www.omdbapi.com/",{"i":imdb,"apikey":OMDB_KEY})
         if data.get("Response")=="True" and data.get("imdbID")==imdb:
+            languages = spoken_languages(data)
             m=re.fullmatch(r"(\d+)\s+min",str(data.get("Runtime","")).strip(),re.I)
             if m and 0<int(m.group(1))<=1000: omdb_runtime=int(m.group(1))
             try:
@@ -110,7 +117,7 @@ def metadata(show, rating_budget):
     poster = show.get("imageSet",{}).get("verticalPoster",{})
     return {"id":imdb or show["id"],"imdb":imdb,"title":show["title"],"type":show_type,
             "year":show.get("releaseYear") or show.get("firstAirYear"),"rating":rating,"votes":votes,
-            "runtimeMinutes":runtime,"episodeCount":episodes,"watchMinutes":minutes,
+            "runtimeMinutes":runtime,"episodeCount":episodes,"watchMinutes":minutes,"languages":languages,
             "genres":[g["name"] for g in show.get("genres",[]) if g.get("name")],
             "poster":poster.get("w240",""),"description":show.get("overview",""),
             "platforms":platforms,"link":next((o["link"] for o in options if o.get("link")),"")}
