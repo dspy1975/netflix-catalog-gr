@@ -30,6 +30,21 @@ jobs:
           import tempfile
           from pathlib import Path
           import render_catalog_views as m
+          from import_catalog import spoken_languages
+          assert spoken_languages({'Language':'Korean, English, Korean'})==['Korean','English']
+          assert spoken_languages({'Language':'N/A'})==[]
+          with tempfile.TemporaryDirectory() as tmp:
+              m.ROOT=Path(tmp)
+              m.OMDB_KEY='test-only'
+              m.request=lambda *a,**k:{'Response':'True','imdbID':'tt100001','Language':'Korean, English','imdbRating':'8.2','Runtime':'90 min'}
+              m.time.sleep=lambda _:None
+              p=m.ROOT/'catalog-view.html'
+              p.write_text('<main><article data-title-id="tt100001"><h2>Test</h2><span class="rating">8.2</span><span class="kind">Ταινία</span><span class="watch-minutes"></span></article></main>',encoding='utf-8')
+              b=[1]
+              m.enrich_missing(b)
+              result=p.read_text(encoding='utf-8')
+              assert 'class="languages">Korean · English</span>' in result and b[0]==0 and 'class="watch-minutes">90</span>' in result
+              print('PASS: language enrichment of already rated titles.')
           with tempfile.TemporaryDirectory() as tmp:
               m.ROOT=Path(tmp)
               calls=[]
