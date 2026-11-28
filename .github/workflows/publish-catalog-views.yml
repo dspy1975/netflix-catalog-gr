@@ -20,6 +20,7 @@ jobs:
     env:
       MOTN_API_KEY: ${{ secrets.MOTN_API_KEY }}
       OMDB_API_KEY: ${{ secrets.OMDB_API_KEY }}
+      TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -71,6 +72,13 @@ jobs:
           else
             python3 scripts/render_catalog_views.py --pages 14
           fi
+      - name: Install local Greek translation engine
+        continue-on-error: true
+        run: |
+          python3 -m pip install --disable-pip-version-check --index-url https://download.pytorch.org/whl/cpu 'torch>=2.6,<3'
+          python3 -m pip install --disable-pip-version-check 'transformers>=4.49,<5' sentencepiece sacremoses
+      - name: Enrich original languages and Greek synopses
+        run: python3 scripts/render_catalog_views.py --localize
       - name: Commit rendered web pages only
         run: |
           git config user.name "github-actions[bot]"
