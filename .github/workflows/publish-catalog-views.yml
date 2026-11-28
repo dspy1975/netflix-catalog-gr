@@ -22,7 +22,9 @@ jobs:
       OMDB_API_KEY: ${{ secrets.OMDB_API_KEY }}
     steps:
       - uses: actions/checkout@v4
-      - name: Generate bounded, attributed web pages
+        with:
+          ref: main
+      - name: Continue bounded, attributed catalog views
         run: |
           python3 -m py_compile scripts/import_catalog.py scripts/render_catalog_views.py
           if [ "$(date -u +%u)" = "1" ]; then
