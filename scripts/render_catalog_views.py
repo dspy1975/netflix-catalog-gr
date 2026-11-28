@@ -6,7 +6,7 @@ import re
 import time
 import uuid
 from pathlib import Path
-from import_catalog import scan, metadata, motn, Stop
+from import_catalog import scan, metadata, motn, Stop, request, OMDB_KEY
 from urllib.parse import urlsplit
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -70,21 +70,21 @@ def attr(markup,name):
 def title_key(article):
     return attr(article.split(">",1)[0],"data-title-id") or (re.search(r'imdb\.com/title/(tt\d+)',article) or ["",""])[1]
 
-def article(t,cycle):
+def article(t,cycle,rating_checked=False):
     ident=t["id"]
     imdb=t.get("imdb","")
     poster=safe_url(t["poster"])
     link=safe_url(t["link"])
     title=esc(t["title"])
     heading=('<a class="imdb" href="https://www.imdb.com/title/'+esc(imdb)+'/">'+title+'</a>') if re.fullmatch(r"tt\d+",imdb or "") else title
-    parts=['<article data-title-id="'+esc(ident)+'" data-cycle="'+esc(cycle)+'"><h2>'+heading+'</h2>']
+    parts=['<article data-title-id="'+esc(ident)+'" data-cycle="'+esc(cycle)+'" data-episode-count="'+esc(t.get("episodeCount") or "")+'" data-rating-checked="'+str(rating_checked).lower()+'"><h2>'+heading+'</h2>']
     if poster: parts.append('<img loading="lazy" alt="'+title+'" src="'+esc(poster)+'">')
     parts.append('<p>Κατηγορία: <span class="kind">'+('Ταινία' if t["type"]=="MOVIE" else 'Σειρά')+'</span> · <span class="year">'+esc(t["year"])+'</span></p><p>IMDb: <span class="rating">'+esc(t["rating"] if t["rating"] is not None else "—")+'</span></p><p>Genre: <span class="genres">'+esc(" · ".join(t["genres"]))+'</span></p><p>Πλατφόρμες: <span class="platforms">Netflix</span></p><p class="description">'+esc(t["description"])+'</p>')
     if link: parts.append('<a class="watch" href="'+esc(link)+'">Προβολή στην πλατφόρμα</a>')
     parts.append('<p>Διάρκεια: <span class="watch-minutes">'+esc(t.get("watchMinutes") or "")+'</span> λεπτά</p></article>')
     return "\n".join(parts)
 
-def refresh_netflix(pages):
+def refresh_netflix(pages, daily_budget):
     path=ROOT/"catalog-view.html"
     previous=path.read_text(encoding="utf-8") if path.exists() else ""
     main_tag=(re.search(r'<main\b[^>]*>',previous) or [""])[0]
@@ -100,19 +100,28 @@ def refresh_netflix(pages):
     if complete and not in_progress:
         if completed_at and now-dt.datetime.fromisoformat(completed_at)<dt.timedelta(days=7):
             print("Netflix source scan complete; next refresh due seven days after completion.")
-            return
+            return True
         cycle=uuid.uuid4().hex
         cursor=""
         baseline=len(old)
         in_progress=True
     if not complete and not in_progress:
         in_progress=True
+    initial=not complete
+    # First pass: retrieve all catalog pages, without spending the daily IMDb quota.
+    # Safety ceiling and execution deadline preserve resumable progress.
+    page_limit=2000 if initial else pages
+    budget=[0] if initial else daily_budget
+    rating_start=budget[0]
+    deadline=time.monotonic()+40*60
     used=0
-    budget=[pages*20]
     exhausted=False
     seen_cursors={cursor} if cursor else set()
     blocked=""
-    for _ in range(pages):
+    for _ in range(page_limit):
+        if time.monotonic()>=deadline:
+            blocked='Execution deadline reached; resume from checkpoint.'
+            break
         params={"country":"gr","catalogs":"netflix.subscription","series_granularity":"show"}
         if cursor: params["cursor"]=cursor
         try:
@@ -134,11 +143,20 @@ def refresh_netflix(pages):
                 ident=imdb if re.fullmatch(r"tt\d+",imdb) else "motn:"+str(sid)
                 existing=rows.get(ident,"")
                 if existing and attr(existing.split(">",1)[0],"data-cycle")==cycle: continue
+                before=budget[0]
                 t=metadata(show,budget)
+                checked=budget[0]<before
+                if existing and t["rating"] is None:
+                    m=re.search(r'class="rating">([0-9.]+)</span>',existing)
+                    if m: t["rating"]=float(m.group(1))
+                if existing and not t.get("watchMinutes"):
+                    m=re.search(r'class="watch-minutes">([0-9.]+)</span>',existing)
+                    if m: t["watchMinutes"]=float(m.group(1))
                 t["id"]=ident
                 t["imdb"]=imdb if re.fullmatch(r"tt\d+",imdb) else ""
                 t["link"]=next((o.get("link") for o in links if o.get("link")),"")
-                rows[ident]=article(t,cycle)
+                checked=checked or bool(t['rating'] is not None) or attr(existing.split('>',1)[0],'data-rating-checked')=='true'
+                rows[ident]=article(t,cycle,checked)
             used+=1
             cursor=next_cursor or ""
             if not has_more:
@@ -180,8 +198,63 @@ def refresh_netflix(pages):
     tmp=path.with_suffix(".tmp")
     tmp.write_text(shell,encoding="utf-8")
     tmp.replace(path)
-    print("Netflix titles published:",len(rows),"pages processed:",used,"scan exhausted:",exhausted,"rating calls:",pages*20-budget[0])
+    print("Netflix titles published:",len(rows),"pages processed:",used,"scan exhausted:",exhausted,"rating calls:",rating_start-budget[0])
     if blocked: print("Partial progress retained; no unverified removals.")
+    return complete and not initial
+
+
+def enrich_missing(budget):
+    """Fill missing IMDb values in the existing display, at most the shared daily allowance."""
+    if budget[0]<=0 or not OMDB_KEY: return
+    path=ROOT/"catalog-view.html"
+    if not path.exists(): return
+    markup=path.read_text(encoding="utf-8")
+    if attr((re.search(r'<main\b[^>]*>',markup) or [""])[0],"data-complete")!="true": return
+    count=0
+    def patch(m):
+        nonlocal count
+        row=m.group(0)
+        header=row.split(">",1)[0]
+        ident=title_key(row)
+        if budget[0]<=0 or not re.fullmatch(r"tt\d+",ident) or attr(header,"data-rating-checked")=="true" or re.search(r'class="rating">[0-9.]+</span>',row): return row
+        budget[0]-=1
+        try:
+            data=request("https://www.omdbapi.com/",{"i":ident,"apikey":OMDB_KEY})
+        except Stop as exc:
+            print("IMDb enrichment paused:",str(exc))
+            budget[0]=0
+            return row
+        if data.get("Response")!="True":
+            error=str(data.get("Error","")).lower()
+            if "limit" in error or "key" in error:
+                budget[0]=0
+                return row
+        if data.get("Response")=="True" and data.get("imdbID")==ident:
+            try:
+                rating=float(data.get("imdbRating",""))
+                if 0<=rating<=10:
+                    row=re.sub(r'(<span class="rating">)[^<]*(</span>)',lambda x:x[1]+str(rating)+x[2],row,count=1)
+            except (ValueError,TypeError): pass
+            runtime=re.fullmatch(r"(\d+)\s+min",str(data.get("Runtime","")).strip(),re.I)
+            if runtime and 0<int(runtime[1])<=1000 and not re.search(r'class="watch-minutes">[0-9.]+</span>',row):
+                minutes=int(runtime[1])
+                if '<span class="kind">Σειρά</span>' in row:
+                    episodes=attr(header,"data-episode-count")
+                    minutes=minutes*int(episodes) if episodes.isdigit() and 0<int(episodes)<=100000 else 0
+                if minutes:
+                    row=re.sub(r'(<span class="watch-minutes">)[^<]*(</span>)',lambda x:x[1]+str(minutes)+x[2],row,count=1)
+        row=re.sub(r'(<article\b[^>]*?)\sdata-rating-checked="[^"]*"',r'\1',row,count=1)
+        row=row.replace("<article ",'<article data-rating-checked="true" ',1) if row.startswith("<article ") else row.replace("<article>",'<article data-rating-checked="true">',1)
+        count+=1
+        time.sleep(.2)
+        return row
+    updated=re.sub(r'<article\b[^>]*>[\s\S]*?</article>',patch,markup)
+    if updated!=markup:
+        date=dt.datetime.now(dt.timezone.utc).isoformat()
+        updated=re.sub(r'<time datetime="[^"]*">[^<]*</time>','<time datetime="'+esc(date)+'">'+esc(date[:10])+'</time>',updated,count=1)
+        tmp=path.with_suffix(".tmp");tmp.write_text(updated,encoding="utf-8");tmp.replace(path)
+    print("IMDb titles checked:",count)
+
 
 def main():
     p=argparse.ArgumentParser()
@@ -189,8 +262,10 @@ def main():
     p.add_argument("--other",action="store_true")
     args=p.parse_args()
     if not 1<=args.pages<=14: raise Stop("Daily scan budget exceeded")
-    refresh_netflix(args.pages)
-    if args.other:
+    daily_budget=[args.pages*20]
+    ready=refresh_netflix(args.pages,daily_budget)
+    if ready: enrich_missing(daily_budget)
+    if args.other and ready and daily_budget[0]>=140:
         try: refresh_other()
         except Stop as exc: print("Other catalog retained:",str(exc))
 
