@@ -1,0 +1,65 @@
+name: Validate Worth Watching expansion
+on:
+  push:
+    branches: [feature/worth-watching-full-scan]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test pagination, exact IDs, deduplication and checkpoint
+        run: |
+          PYTHONPATH=scripts python3 - <<'PY'
+          import tempfile, json
+          from pathlib import Path
+          import expand_worth_watching as m
+          def show(i, service):
+              return {'id':i,'imdbId':'tt'+str(i),'title':'Example '+str(i),'showType':'movie','streamingOptions':{'gr':[{'type':'subscription','service':{'id':service,'name':service},'link':'https://example.com/'}]}}
+          m.motn=lambda *a: {'services':{'apple':{},'prime':{},'max':{}}}
+          s=m.initialize()
+          assert set(s['services'])=={'apple','prime','max'}
+          m.ingest(s,'apple',{'shows':[show(1,'apple')],'hasMore':True,'nextCursor':'page2'})
+          with tempfile.TemporaryDirectory() as d:
+              p=Path(d)/'state.json'
+              m.save(p,s)
+              s=json.loads(p.read_text())
+              assert s['services']['apple']['cursor']=='page2'
+              try:
+                  m.ingest(s,'apple',{'shows':[show(9,'apple')],'hasMore':True,'nextCursor':'page2'})
+              except m.Stop: pass
+              else: raise AssertionError('Repeated cursor accepted')
+              assert 'tt9' not in s['titles']
+              m.ingest(s,'apple',{'shows':[show(2,'apple')],'hasMore':False})
+              m.ingest(s,'prime',{'shows':[show(1,'prime')],'hasMore':False})
+              m.ingest(s,'max',{'shows':[show(3,'max')],'hasMore':False})
+              assert len(s['titles'])==3 and all(v['done'] for v in s['services'].values())
+              assert s['titles']['tt1']['platforms']==['apple','prime']
+              m.OMDB_KEY='fixture'
+              m.request=lambda url,params: {'Response':'True','imdbID':params['i'],'imdbRating':'8.1' if params['i']=='tt1' else '6.9'}
+              for title in s['titles'].values(): m.check_rating(title)
+              assert [t['id'] for t in s['titles'].values() if t['rating']>=7]==['tt1']
+              m.request=lambda *a: {'Response':'True','imdbID':'tt999','imdbRating':'9'}
+              try: m.check_rating(s['titles']['tt1'])
+              except m.Stop: pass
+              else: raise AssertionError('Mismatched IMDb ID accepted')
+              assert s['titles']['tt1']['rating']==8.1
+          print('PASS: pagination, checkpoint, duplicate IDs, IMDb threshold, wrong-ID rejection')
+          PY
+      - name: Verify supported platforms in Greece (aggregate only)
+        env:
+          MOTN_API_KEY: ${{ secrets.MOTN_API_KEY }}
+        run: |
+          PYTHONPATH=scripts python3 - <<'PY'
+          import expand_worth_watching as m
+          s=m.initialize()
+          print('SUPPORTED:', ', '.join(s['services']))
+          print('NOT_LISTED:', ', '.join(x for x in m.SERVICES if x not in s['services']))
+          if 'apple' in s['services']:
+              from import_catalog import scan
+              rows, complete, pages=scan('apple',2)
+              print('APPLE_SAMPLE distinct',len(rows),'pages',pages,'complete',complete)
+          PY
