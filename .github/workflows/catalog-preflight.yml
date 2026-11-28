@@ -19,5 +19,5 @@ jobs:
       - uses: actions/checkout@v4
       - name: Validate Python syntax
         run: python3 -m py_compile scripts/import_catalog.py
-      - name: Test two Netflix pages and five IMDb lookups
-        run: python3 scripts/import_catalog.py --pages 2 --ratings 5
+      - name: Test supported Greek services and five IMDb lookups
+        run: python3 scripts/import_catalog.py --pages 1 --ratings 5 --all-platforms
