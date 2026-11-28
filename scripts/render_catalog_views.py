@@ -115,7 +115,9 @@ def refresh_netflix(pages, daily_budget):
     # First pass: retrieve all catalog pages, without spending the daily IMDb quota.
     # Safety ceiling and execution deadline preserve resumable progress.
     page_limit=2000 if initial else pages
-    budget=[0] if initial else daily_budget
+    # Catalog membership must not depend on OMDb availability or quota.
+    # The separate enrichment phase uses daily_budget after the scan.
+    budget=[0]
     rating_start=budget[0]
     deadline=time.monotonic()+40*60
     used=0
