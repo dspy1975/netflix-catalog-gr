@@ -1,0 +1,92 @@
+name: Validate Apple and protected IMDb discovery
+on:
+  push:
+    branches: [feature/apple-imdb-today-v2, main]
+    paths:
+      - 'index.html'
+      - 'cloudflare/**'
+      - 'scripts/render_catalog_views.py'
+      - '.github/workflows/validate-apple-imdb-today.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax and protected assets
+        run: |
+          python3 -m py_compile cloudflare/imdb_assets.py scripts/render_catalog_views.py
+          node --check cloudflare/worker.mjs
+          node --check cloudflare/build.mjs
+          node cloudflare/build.mjs
+          test ! -e .cloudflare-assets/private-imdb
+          node --input-type=module - <<'JS'
+          import fs from 'node:fs';
+          const html=fs.readFileSync('.cloudflare-assets/index.html','utf8');
+          for(const m of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g))new Function(m[1]);
+          if(!html.includes("credentials:'same-origin'"))throw Error("Cookie propagation missing");
+          console.log('PASS: normal builds exclude IMDb-derived private assets and use session cookie');
+          JS
+      - name: Exact IDs and recommendation eligibility
+        run: |
+          PYTHONPATH=cloudflare python3 - <<'PY'
+          import gzip, tempfile, json
+          from pathlib import Path
+          from imdb_assets import build
+          with tempfile.TemporaryDirectory() as folder:
+              p=Path(folder)
+              with gzip.open(p/'r.gz','wt') as f:
+                  f.write('tconst\taverageRating\tnumVotes\ntt1\t8.0\t100\ntt2\t7.0\t20\ntt3\t6.9\t50\ntt4\t9.0\t500\ntt5\t9.0\t200\n')
+              with gzip.open(p/'b.gz','wt') as f:
+                  f.write('tconst\ttitleType\tprimaryTitle\tisAdult\tstartYear\truntimeMinutes\tgenres\ntt1\ttvSeries\tExample\t0\t2020\t45\tDrama\ntt2\tmovie\tFilm\t0\t2021\t90\tAction\ntt3\tmovie\tBelow\t0\t2021\t90\tDrama\ntt4\tmovie\tAnimation\t0\t2021\t90\tAnimation\ntt5\ttvEpisode\tEpisode\t0\t2021\t40\tDrama\n')
+              assert build(p/'r.gz',p/'b.gz',{'tt1','tt3'},p/'out',min_rows=1,chunk_size=1)==(2,2)
+              assert json.loads((p/'out/ratings.json').read_text())['tt3']==[6.9,50]
+              assert json.loads((p/'out/today-0.json').read_text())[0][0]=='tt1'
+              assert json.loads((p/'out/today-1.json').read_text())[0][0]=='tt2'
+              assert json.loads((p/'out/manifest.json').read_text())['chunks']==2
+          print('PASS: exact-ID matching, 7.0 inclusive, excluded animation and episodes, chunking')
+          PY
+      - name: Apple full scan preserves rated data and rejects incomplete replacement
+        run: |
+          PYTHONPATH=scripts python3 - <<'PY'
+          import tempfile
+          from pathlib import Path
+          import render_catalog_views as m
+          def show(i):
+              return {'id':str(i),'imdbId':'tt'+str(i),'title':'Example '+str(i),'showType':'movie','streamingOptions':{'gr':[{'type':'subscription','service':{'id':'apple','name':'Apple TV'},'link':'https://tv.apple.com/'}]}}
+          with tempfile.TemporaryDirectory() as d:
+              m.ROOT=Path(d)
+              p=m.ROOT/'other-view.html'
+              p.write_text('<main><article><h2><a href="https://www.imdb.com/title/tt1/">Example</a></h2><span class="rating">8.2</span><span class="languages">English</span></article></main>')
+              m.scan=lambda *a:({'1':show(1),'2':show(2)},True,2)
+              m.refresh_other()
+              data=p.read_text()
+              assert data.count('<article')==2 and 'data-apple-only="true"' in data and 'class="rating">8.2</span>' in data and 'class="languages">English</span>' in data
+              m.scan=lambda *a:({'1':show(1)},False,60)
+              try: m.refresh_other()
+              except m.Stop: pass
+              else: raise AssertionError("Incomplete scan accepted")
+              assert p.read_text()==data
+          print('PASS: full Apple scan and existing metadata protection')
+          PY
+      - name: Worker authentication protects all direct dataset requests
+        run: |
+          node --input-type=module - <<'JS'
+          import worker from './cloudflare/worker.mjs';
+          const root='https://example.workers.dev';
+          const env={WATCH_PASSWORD:'test-only-long-password',ASSETS:{fetch:async()=>new Response('private asset')}};
+          const path='/private-imdb/ratings.json';
+          const unauth=await worker.fetch(new Request(root+path),env);
+          if(unauth.status!==401)throw Error('Unauthenticated asset exposed');
+          const login=await worker.fetch(new Request(root+'/login',{method:'POST',headers:{Origin:root,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({password:env.WATCH_PASSWORD})}),env);
+          if(login.status!==303)throw Error('Login failed');
+          const cookie=login.headers.get('Set-Cookie').split(';')[0];
+          const auth=await worker.fetch(new Request(root+path,{headers:{Cookie:cookie}}),env);
+          if(auth.status!==200||await auth.text()!=='private asset'||!auth.headers.get('Cache-Control').includes('no-store'))throw Error('Protected data routing failed');
+          const denied=await worker.fetch(new Request(root+path,{headers:{Cookie:cookie+'x'}}),env);
+          if(denied.status!==401)throw Error('Tampered cookie accepted');
+          console.log('PASS: direct asset 401, authorized access, no-store, tampered cookie rejected');
+          JS
