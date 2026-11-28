@@ -1,11 +1,9 @@
-# Watch Catalog GR v2.3
+# Watch Catalog GR v2.7
 
-Independent personal catalog interface for Greece.
+Public non-commercial personal viewing companion for Greece: https://dspy1975.github.io/netflix-catalog-gr/
 
-## Publish
-In Settings → Pages, select Deploy from a branch, main, / (root), Save. Expected URL: https://dspy1975.github.io/netflix-catalog-gr/ . Open in Safari and use Share → Add to Home Screen.
+The public website uses attributed, human-readable HTML catalog views, not raw API responses or downloadable database exports. The initial views are deliberately limited to two Netflix pages and one page per supported other service. They are not exhaustive. Other titles are included only with verified IMDb rating >= 7.0. The weekly workflow runs at 06:00 UTC on Monday and requests a Pages rebuild after committing refreshed views. Credentials remain in repository Actions secrets.
 
-## Data status
-The app contains illustrative starter titles, not a verified full catalog. It can load catalog.json and other-catalog.json when authorized snapshots are available. Never publish unauthorized bulk metadata. No source or full snapshot has been configured yet. Weekly updates require an authorized source and validation before publication.
+Streaming availability information: [Streaming Availability API by Movie of the Night](https://www.movieofthenight.com/about/api). IMDb ratings via [OMDb API](https://www.omdbapi.com/) for non-commercial use. The latest provider terms and quotas must be confirmed before expanding the scope or exposing any full dataset. The guarded full importer is not enabled. HBO Max is not currently listed in the source's Greece service response.
 
-Profiles and watched history are stored in each browser on the device; cross-device accounts are not implemented. Sharing uses the device share sheet, Viber, or copy.
+Profiles, filters and Watched history are local browser data, not synchronized accounts. Do not clear site data to update the app.
