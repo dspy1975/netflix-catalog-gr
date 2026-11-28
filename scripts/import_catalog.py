@@ -78,12 +78,15 @@ def metadata(show, rating_budget):
     imdb = show.get("imdbId","")
     rating = None
     votes = None
+    omdb_runtime = None
     if re.fullmatch(r"tt\d+",imdb or "") and rating_budget[0]>0:
         if not OMDB_KEY:
             raise Stop("OMDB_API_KEY missing")
         rating_budget[0]-=1
         data = request("https://www.omdbapi.com/",{"i":imdb,"apikey":OMDB_KEY})
         if data.get("Response")=="True" and data.get("imdbID")==imdb:
+            m=re.fullmatch(r"(\d+)\s+min",str(data.get("Runtime","")).strip(),re.I)
+            if m and 0<int(m.group(1))<=1000: omdb_runtime=int(m.group(1))
             try:
                 candidate=float(data.get("imdbRating",""))
                 rating=candidate if 0<=candidate<=10 else None
@@ -97,11 +100,17 @@ def metadata(show, rating_budget):
     show_type = {"movie":"MOVIE","series":"SHOW"}.get(show.get("showType"))
     if not show_type or not show.get("title"):
         raise Stop("Missing title or unsupported show type")
+    runtime = show.get("runtime") if show_type=="MOVIE" else omdb_runtime
+    if not isinstance(runtime,(int,float)) or not 0<runtime<=1000: runtime=omdb_runtime
+    episodes=show.get("episodeCount") if show_type=="SHOW" else None
+    if not isinstance(episodes,int) or not 0<episodes<=100000: episodes=None
+    minutes=runtime if show_type=="MOVIE" else runtime*episodes if runtime and episodes else None
     options = [o for o in show.get("streamingOptions",{}).get(REGION,[]) if o.get("type")=="subscription"]
     platforms = sorted({o.get("service",{}).get("name") for o in options if o.get("service",{}).get("name")})
     poster = show.get("imageSet",{}).get("verticalPoster",{})
     return {"id":imdb or show["id"],"imdb":imdb,"title":show["title"],"type":show_type,
             "year":show.get("releaseYear") or show.get("firstAirYear"),"rating":rating,"votes":votes,
+            "runtimeMinutes":runtime,"episodeCount":episodes,"watchMinutes":minutes,
             "genres":[g["name"] for g in show.get("genres",[]) if g.get("name")],
             "poster":poster.get("w240",""),"description":show.get("overview",""),
             "platforms":platforms,"link":next((o["link"] for o in options if o.get("link")),"")}
