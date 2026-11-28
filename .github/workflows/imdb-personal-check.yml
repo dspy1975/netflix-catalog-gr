@@ -1,0 +1,50 @@
+name: Validate private IMDb matching
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/imdb_personal_crossref.py'
+      - '.github/workflows/imdb-personal-check.yml'
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate exact-ID join using synthetic fixtures
+        run: |
+          PYTHONPATH=scripts python3 - <<'PY'
+          import gzip, tempfile
+          from pathlib import Path
+          from imdb_personal_crossref import match
+          fixtures = {
+            "title.ratings": "tconst\taverageRating\tnumVotes\ntt1\t8.0\t100\ntt2\t9.0\t200\n",
+            "title.basics": "tconst\tstartYear\truntimeMinutes\tgenres\ntt1\t2020\t45\tDrama,Crime\ntt2\t2021\t90\tComedy\n",
+            "title.episode": "tconst\tparentTconst\tseasonNumber\ne1\ttt1\t1\ne2\ttt1\t1\ne3\ttt1\t2\n"
+          }
+          with tempfile.TemporaryDirectory() as d:
+              folder=Path(d)
+              for name,data in fixtures.items():
+                  with gzip.open(folder/(name+".tsv.gz"),"wt",encoding="utf-8") as f: f.write(data)
+              result=match(folder,{"tt1"})
+              assert set(result)=={"tt1"}
+              assert result["tt1"]=={"rating":8.0,"votes":100,"year":2020,"runtime":45,"genres":["Drama","Crime"],"episodeCount":3,"seasonCount":2}
+          print("PASS: ratings, metadata and episodes; exact ID only.")
+          PY
+      - name: Check direct browser-access permission without downloading data
+        run: |
+          python3 - <<'PY'
+          import urllib.request
+          origin="https://dspy1975.github.io"
+          url="https://datasets.imdbws.com/title.ratings.tsv.gz"
+          try:
+              with urllib.request.urlopen(urllib.request.Request(url,headers={"Origin":origin},method="HEAD"),timeout=20) as r:
+                  allowed=r.headers.get("Access-Control-Allow-Origin","")
+                  print("IMDb HTTP:",r.status)
+                  print("IMDb CORS:", "allowed" if allowed in ("*",origin) else "not advertised by response")
+          except Exception as e:
+              print("IMDb connectivity check unavailable:", type(e).__name__)
+          PY
