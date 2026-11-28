@@ -6,7 +6,7 @@ import re
 import time
 import uuid
 from pathlib import Path
-from import_catalog import scan, metadata, motn, Stop, request, OMDB_KEY
+from import_catalog import scan, metadata, motn, Stop, request, OMDB_KEY, spoken_languages
 from urllib.parse import urlsplit
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -26,6 +26,7 @@ def render(name,items):
         out.append('<p>Κατηγορία: <span class="kind">'+('Ταινία' if t["type"]=="MOVIE" else 'Σειρά')+'</span> · <span class="year">'+esc(t["year"])+'</span></p><p>IMDb: <span class="rating">'+esc(t["rating"] if t["rating"] is not None else "—")+'</span></p><p>Genre: <span class="genres">'+esc(" · ".join(t["genres"]))+'</span></p><p>Πλατφόρμες: <span class="platforms">'+esc(" · ".join(t["platforms"]))+'</span></p><p class="description">'+esc(t["description"])+'</p>')
         if link: out.append('<a class="watch" href="'+esc(link)+'">Προβολή στην πλατφόρμα</a>')
         out.append('<p>Διάρκεια: <span class="watch-minutes">'+esc(t.get("watchMinutes") or "")+'</span> λεπτά'+(' (εκτίμηση πλήρους σειράς)' if t["type"]=="SHOW" else '')+'</p>')
+        out.append('<p>Γλώσσες: <span class="languages">'+esc(" · ".join(t.get("languages",[])))+'</span></p>')
         out.append('</article>')
     out.append('</main><footer><p>Streaming availability information provided by <a href="https://www.movieofthenight.com/about/api">Streaming Availability API by Movie of the Night</a>. IMDb ratings via <a href="https://www.omdbapi.com/">OMDb API</a> (non-commercial use; <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a>). Independent non-commercial app.</p></footer></body></html>')
     return "\n".join(out)+"\n"
@@ -81,6 +82,7 @@ def article(t,cycle,rating_checked=False):
     if poster: parts.append('<img loading="lazy" alt="'+title+'" src="'+esc(poster)+'">')
     parts.append('<p>Κατηγορία: <span class="kind">'+('Ταινία' if t["type"]=="MOVIE" else 'Σειρά')+'</span> · <span class="year">'+esc(t["year"])+'</span></p><p>IMDb: <span class="rating">'+esc(t["rating"] if t["rating"] is not None else "—")+'</span></p><p>Genre: <span class="genres">'+esc(" · ".join(t["genres"]))+'</span></p><p>Πλατφόρμες: <span class="platforms">Netflix</span></p><p class="description">'+esc(t["description"])+'</p>')
     if link: parts.append('<a class="watch" href="'+esc(link)+'">Προβολή στην πλατφόρμα</a>')
+    parts.append('<p>Γλώσσες: <span class="languages">'+esc(" · ".join(t.get("languages",[])))+'</span></p>')
     parts.append('<p>Διάρκεια: <span class="watch-minutes">'+esc(t.get("watchMinutes") or "")+'</span> λεπτά</p></article>')
     return "\n".join(parts)
 
@@ -152,6 +154,9 @@ def refresh_netflix(pages, daily_budget):
                 if existing and not t.get("watchMinutes"):
                     m=re.search(r'class="watch-minutes">([0-9.]+)</span>',existing)
                     if m: t["watchMinutes"]=float(m.group(1))
+                if existing and not t.get("languages"):
+                    m=re.search(r'class="languages">([^<]*)</span>',existing)
+                    if m: t["languages"]=[x.strip() for x in html.unescape(m[1]).split(" · ") if x.strip()]
                 t["id"]=ident
                 t["imdb"]=imdb if re.fullmatch(r"tt\d+",imdb) else ""
                 t["link"]=next((o.get("link") for o in links if o.get("link")),"")
@@ -203,20 +208,22 @@ def refresh_netflix(pages, daily_budget):
     return complete and not initial
 
 
-def enrich_missing(budget):
+def enrich_missing(budget, filename="catalog-view.html"):
     """Fill missing IMDb values in the existing display, at most the shared daily allowance."""
     if budget[0]<=0 or not OMDB_KEY: return
-    path=ROOT/"catalog-view.html"
+    path=ROOT/filename
     if not path.exists(): return
     markup=path.read_text(encoding="utf-8")
-    if attr((re.search(r'<main\b[^>]*>',markup) or [""])[0],"data-complete")!="true": return
     count=0
     def patch(m):
         nonlocal count
         row=m.group(0)
         header=row.split(">",1)[0]
         ident=title_key(row)
-        if budget[0]<=0 or not re.fullmatch(r"tt\d+",ident) or attr(header,"data-rating-checked")=="true" or re.search(r'class="rating">[0-9.]+</span>',row): return row
+        language_known=bool(re.search(r'class="languages">[^<\s][^<]*</span>',row))
+        language_checked=attr(header,"data-language-checked")=="true"
+        rating_known=bool(re.search(r'class="rating">[0-9.]+</span>',row)) or attr(header,"data-rating-checked")=="true"
+        if budget[0]<=0 or not re.fullmatch(r"tt\d+",ident) or (rating_known and (language_known or language_checked)): return row
         budget[0]-=1
         try:
             data=request("https://www.omdbapi.com/",{"i":ident,"apikey":OMDB_KEY})
@@ -230,6 +237,13 @@ def enrich_missing(budget):
                 budget[0]=0
                 return row
         if data.get("Response")=="True" and data.get("imdbID")==ident:
+            languages=spoken_languages(data)
+            if languages:
+                value=esc(" · ".join(languages))
+                if 'class="languages"' in row:
+                    row=re.sub(r'(<span class="languages">)[^<]*(</span>)',lambda x:x[1]+value+x[2],row,count=1)
+                else:
+                    row=row.replace("</article>",'<p>Γλώσσες: <span class="languages">'+value+'</span></p></article>',1)
             try:
                 rating=float(data.get("imdbRating",""))
                 if 0<=rating<=10:
@@ -245,6 +259,8 @@ def enrich_missing(budget):
                     row=re.sub(r'(<span class="watch-minutes">)[^<]*(</span>)',lambda x:x[1]+str(minutes)+x[2],row,count=1)
         row=re.sub(r'(<article\b[^>]*?)\sdata-rating-checked="[^"]*"',r'\1',row,count=1)
         row=row.replace("<article ",'<article data-rating-checked="true" ',1) if row.startswith("<article ") else row.replace("<article>",'<article data-rating-checked="true">',1)
+        row=re.sub(r'(<article\b[^>]*?)\sdata-language-checked="[^"]*"',r'\1',row,count=1)
+        if row.startswith("<article "): row=row.replace("<article ",'<article data-language-checked="true" ',1)
         count+=1
         time.sleep(.2)
         return row
@@ -264,7 +280,8 @@ def main():
     if not 1<=args.pages<=14: raise Stop("Daily scan budget exceeded")
     daily_budget=[args.pages*20]
     ready=refresh_netflix(args.pages,daily_budget)
-    if ready: enrich_missing(daily_budget)
+    if daily_budget[0]>0: enrich_missing(daily_budget,"other-view.html")
+    if daily_budget[0]>0: enrich_missing(daily_budget)
     if args.other and ready and daily_budget[0]>=140:
         try: refresh_other()
         except Stop as exc: print("Other catalog retained:",str(exc))
