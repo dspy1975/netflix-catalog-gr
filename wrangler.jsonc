@@ -9,5 +9,11 @@
     "binding": "ASSETS",
     "run_worker_first": true,
     "html_handling": "none"
+  },
+  "keep_vars": true,
+  "secrets": {
+    "required": [
+      "WATCH_PASSWORD"
+    ]
   }
 }
