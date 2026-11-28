@@ -1,0 +1,31 @@
+name: Verify streaming API connection
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 6 * * 1'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      MOTN_API_KEY: ${{ secrets.MOTN_API_KEY }}
+    steps:
+      - name: Verify Greece coverage
+        run: |
+          python3 - <<'PY'
+          import os, json, urllib.request, urllib.error
+          key = os.environ.get("MOTN_API_KEY", "")
+          if not key:
+              raise SystemExit("MOTN_API_KEY is not configured in repository secrets.")
+          req = urllib.request.Request("https://api.movieofthenight.com/v4/countries/gr", headers={"X-API-Key": key, "Accept": "application/json"})
+          try:
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  data = json.load(response)
+          except urllib.error.HTTPError as exc:
+              raise SystemExit(f"Streaming API returned HTTP {exc.code}") from None
+          if not isinstance(data, dict) or not data.get("services"):
+              raise SystemExit("Unexpected API response: no Greece services returned.")
+          print("Streaming API authentication and Greece coverage verified.")
+          PY
