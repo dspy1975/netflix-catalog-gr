@@ -36,7 +36,7 @@ def build(rating_path,basic_path,ids,out,min_rows=100000,chunk_size=2000):
         if not title or title=="\\N": continue
         picks.append([ident,title,kind,integer(t["startYear"]),r[0],r[1],genres,integer(t["runtimeMinutes"])])
     if len(picks)<min_rows//10: raise ValueError("Incomplete IMDb titles input")
-    picks.sort(key=lambda t:(-t[4],-t[5],t[0]))
+    picks.sort(key=lambda t:(-(t[3] if t[3] is not None else -1),-t[4],-t[5],t[0]))
     out.mkdir(parents=True,exist_ok=True)
     def write(name,obj):
         p=out/name

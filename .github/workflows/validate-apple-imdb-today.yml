@@ -45,10 +45,10 @@ jobs:
               assert build(p/'r.gz',p/'b.gz',{'tt1','tt3'},p/'out',min_rows=1,chunk_size=1)==(2,3)
               assert json.loads((p/'out/ratings.json').read_text())['tt3']==[6.9,50]
               assert json.loads((p/'out/today-0.json').read_text())[0][0]=='tt4'
-              assert json.loads((p/'out/today-1.json').read_text())[0][0]=='tt1'
-              assert json.loads((p/'out/today-2.json').read_text())[0][0]=='tt2'
+              assert json.loads((p/'out/today-1.json').read_text())[0][0]=='tt2'
+              assert json.loads((p/'out/today-2.json').read_text())[0][0]=='tt1'
               assert json.loads((p/'out/manifest.json').read_text())['chunks']==3
-          print('PASS: exact-ID matching, 7.0 inclusive, animation retained for per-profile filtering; episodes excluded, chunking')
+          print('PASS: exact-ID matching, 7.0 inclusive, animation retained for per-profile filtering; episodes excluded, newest-first chunking')
           PY
       - name: Apple full scan preserves rated data and rejects incomplete replacement
         run: |
