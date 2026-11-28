@@ -123,12 +123,28 @@ def main():
     parser.add_argument("--pages",type=int,default=2)
     parser.add_argument("--ratings",type=int,default=5)
     parser.add_argument("--publish",action="store_true")
+    parser.add_argument("--all-platforms",action="store_true",help="Check the primary services supported in Greece")
     args=parser.parse_args()
     if not 1<=args.pages<=1000 or not 0<=args.ratings<=900:
         raise Stop("Unsafe per-run budget")
     if args.publish and os.environ.get("CATALOG_PUBLICATION_AUTHORIZED")!="yes":
         raise Stop("Public snapshot disabled until provider rights and quota are confirmed")
-    ids=["netflix"] if not args.publish else ["netflix","disney","apple","max","prime"]
+    ids=["netflix"]
+    if args.publish or args.all_platforms:
+        country=motn("countries/gr",{})
+        services=country.get("services")
+        if isinstance(services,dict):
+            available=set(services)
+        elif isinstance(services,list):
+            available={x.get("id") for x in services if isinstance(x,dict)}
+        else:
+            raise Stop("Unexpected country services schema")
+        if "netflix" not in available:
+            raise Stop("Netflix is not listed for Greece")
+        requested=["netflix","disney","apple","max","prime","mubi","curiosity","crunchyroll","zee5"]
+        ids=[x for x in requested if x in available]
+        print("Supported requested services:",", ".join(ids))
+        print("Not listed by provider:",", ".join(x for x in requested if x not in available) or "none")
     all_shows={}
     membership={}
     finished={}
