@@ -95,3 +95,32 @@ jobs:
               reason="quota" if "limit" in err or "quota" in err else "credential" if "key" in err else "other" if err else "none"
               print("OMDb HTTP:",status,"reason category:",reason,"valid rating returned:",bool(re.fullmatch(r"\d+(?:\.\d+)?",str(payload.get("imdbRating","")))))
           PY
+
+      - name: Measure full catalog match coverage (aggregate only)
+        run: |
+          python3 - <<'PY'
+          import re, csv, gzip, urllib.request, tempfile, shutil, hashlib
+          from pathlib import Path
+          markup=Path("catalog-view.html").read_text(encoding="utf-8")
+          rows=re.findall(r'<article\b[^>]*>[\s\S]*?</article>',markup)
+          ids={}
+          for row in rows:
+              m=re.search(r'data-title-id="([^"]+)"',row.split(">",1)[0])
+              if not m: raise ValueError("Missing title ID")
+              i=m[1]
+              if i in ids: raise ValueError("Duplicate title ID")
+              rating=re.search(r'class="rating">([0-9]+(?:\.[0-9]+)?)</span>',row)
+              ids[i]=bool(rating and 0<=float(rating[1])<=10)
+          with tempfile.TemporaryDirectory() as d:
+              dest=Path(d)/"ratings.gz"
+              with urllib.request.urlopen("https://datasets.imdbws.com/title.ratings.tsv.gz",timeout=60) as r, dest.open("wb") as f:
+                  shutil.copyfileobj(r,f)
+              print("RATINGS_SHA256",hashlib.sha256(dest.read_bytes()).hexdigest())
+              found=set(); dataset_rows=0
+              with gzip.open(dest,"rt",encoding="utf-8") as f:
+                  for row in csv.DictReader(f,delimiter="\t"):
+                      dataset_rows+=1
+                      i=row["tconst"]
+                      if i in ids and 0<=float(row["averageRating"])<=10: found.add(i)
+              print("AUDIT total",len(ids),"existing",sum(ids.values()),"valid_imdb_ids",sum(bool(re.fullmatch(r"tt\d+",i)) for i in ids),"dataset_rows",dataset_rows,"matched",len(found),"new_matches",sum(not ids[i] for i in found),"existing_not_matched",sum(v and i not in found for i,v in ids.items()),"uncovered_after_merge",sum(not v and i not in found for i,v in ids.items()))
+          PY
