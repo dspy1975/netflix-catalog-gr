@@ -32,7 +32,8 @@ function login(message='',status=200){
 export default {
   async fetch(request,env){
     const password=env.WATCH_PASSWORD;
-    if(typeof password!=='string'||password.length<16)return new Response('Watch Catalog: access not configured.',{status:503,headers});
+    if(typeof password!=='string'||!password.length)return new Response('Watch Catalog: WATCH_PASSWORD missing from active runtime.',{status:503,headers:{...headers,'Content-Type':'text/plain; charset=utf-8'}});
+    if(password.length<16||password.length>256)return new Response('Watch Catalog: WATCH_PASSWORD must contain 16–256 characters.',{status:503,headers:{...headers,'Content-Type':'text/plain; charset=utf-8'}});
     const u=new URL(request.url);
     if(u.pathname==='/login'&&request.method==='POST'){
       if(request.headers.get('Origin')!==u.origin)return new Response('Forbidden',{status:403,headers});
