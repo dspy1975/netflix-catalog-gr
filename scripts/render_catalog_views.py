@@ -21,6 +21,7 @@ def render(name,items):
         if poster: out.append('<img loading="lazy" alt="'+esc(t["title"])+'" src="'+esc(poster)+'">')
         out.append('<p>Κατηγορία: <span class="kind">'+('Ταινία' if t["type"]=="MOVIE" else 'Σειρά')+'</span> · <span class="year">'+esc(t["year"])+'</span></p><p>IMDb: <span class="rating">'+esc(t["rating"] if t["rating"] is not None else "—")+'</span></p><p>Genre: <span class="genres">'+esc(" · ".join(t["genres"]))+'</span></p><p>Πλατφόρμες: <span class="platforms">'+esc(" · ".join(t["platforms"]))+'</span></p><p class="description">'+esc(t["description"])+'</p>')
         if link: out.append('<a class="watch" href="'+esc(link)+'">Προβολή στην πλατφόρμα</a>')
+        out.append('<p>Διάρκεια: <span class="watch-minutes">'+esc(t.get("watchMinutes") or "")+'</span> λεπτά'+(' (εκτίμηση πλήρους σειράς)' if t["type"]=="SHOW" else '')+'</p>')
         out.append('</article>')
     out.append('</main><footer><p>Streaming availability information provided by <a href="https://www.movieofthenight.com/about/api">Streaming Availability API by Movie of the Night</a>. IMDb ratings via <a href="https://www.omdbapi.com/">OMDb API</a> (non-commercial use; <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a>). Independent non-commercial app.</p></footer></body></html>')
     return "\n".join(out)+"\n"
