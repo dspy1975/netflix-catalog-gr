@@ -1,4 +1,4 @@
-name: Verify streaming API connection
+name: Verify catalog API connections
 on:
   workflow_dispatch:
   schedule:
@@ -11,6 +11,7 @@ jobs:
     timeout-minutes: 3
     env:
       MOTN_API_KEY: ${{ secrets.MOTN_API_KEY }}
+      OMDB_API_KEY: ${{ secrets.OMDB_API_KEY }}
     steps:
       - name: Verify Greece coverage
         run: |
@@ -28,4 +29,29 @@ jobs:
           if not isinstance(data, dict) or not data.get("services"):
               raise SystemExit("Unexpected API response: no Greece services returned.")
           print("Streaming API authentication and Greece coverage verified.")
+          PY
+      - name: Verify OMDb IMDb metadata
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os, json, urllib.request, urllib.parse, urllib.error
+          key = os.environ.get("OMDB_API_KEY", "")
+          if not key:
+              raise SystemExit("OMDB_API_KEY is not configured in repository secrets.")
+          url = "https://www.omdbapi.com/?" + urllib.parse.urlencode({"i": "tt3896198", "apikey": key})
+          try:
+              with urllib.request.urlopen(url, timeout=30) as response:
+                  data = json.load(response)
+          except urllib.error.HTTPError as exc:
+              raise SystemExit(f"OMDb returned HTTP {exc.code}") from None
+          except Exception:
+              raise SystemExit("OMDb request failed.") from None
+          if data.get("Response") != "True" or data.get("imdbID") != "tt3896198":
+              raise SystemExit("OMDb authentication or title lookup failed.")
+          try:
+              rating = float(data["imdbRating"])
+              assert 0 <= rating <= 10
+          except (KeyError, ValueError, TypeError, AssertionError):
+              raise SystemExit("OMDb did not return a valid IMDb rating.") from None
+          print("OMDb authentication and IMDb rating lookup verified.")
           PY
