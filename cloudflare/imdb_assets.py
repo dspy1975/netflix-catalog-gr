@@ -32,7 +32,6 @@ def build(rating_path,basic_path,ids,out,min_rows=100000,chunk_size=2000):
         kind=TYPES.get(t["titleType"])
         if not r or r[0]<7 or not kind or t["isAdult"]!="0": continue
         genres=[] if t["genres"]=="\\N" else t["genres"].split(",")
-        if "Animation" in genres: continue
         title=t["primaryTitle"]
         if not title or title=="\\N": continue
         picks.append([ident,title,kind,integer(t["startYear"]),r[0],r[1],genres,integer(t["runtimeMinutes"])])

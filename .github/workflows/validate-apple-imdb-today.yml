@@ -42,12 +42,13 @@ jobs:
                   f.write('tconst\taverageRating\tnumVotes\ntt1\t8.0\t100\ntt2\t7.0\t20\ntt3\t6.9\t50\ntt4\t9.0\t500\ntt5\t9.0\t200\n')
               with gzip.open(p/'b.gz','wt') as f:
                   f.write('tconst\ttitleType\tprimaryTitle\tisAdult\tstartYear\truntimeMinutes\tgenres\ntt1\ttvSeries\tExample\t0\t2020\t45\tDrama\ntt2\tmovie\tFilm\t0\t2021\t90\tAction\ntt3\tmovie\tBelow\t0\t2021\t90\tDrama\ntt4\tmovie\tAnimation\t0\t2021\t90\tAnimation\ntt5\ttvEpisode\tEpisode\t0\t2021\t40\tDrama\n')
-              assert build(p/'r.gz',p/'b.gz',{'tt1','tt3'},p/'out',min_rows=1,chunk_size=1)==(2,2)
+              assert build(p/'r.gz',p/'b.gz',{'tt1','tt3'},p/'out',min_rows=1,chunk_size=1)==(2,3)
               assert json.loads((p/'out/ratings.json').read_text())['tt3']==[6.9,50]
-              assert json.loads((p/'out/today-0.json').read_text())[0][0]=='tt1'
-              assert json.loads((p/'out/today-1.json').read_text())[0][0]=='tt2'
-              assert json.loads((p/'out/manifest.json').read_text())['chunks']==2
-          print('PASS: exact-ID matching, 7.0 inclusive, excluded animation and episodes, chunking')
+              assert json.loads((p/'out/today-0.json').read_text())[0][0]=='tt4'
+              assert json.loads((p/'out/today-1.json').read_text())[0][0]=='tt1'
+              assert json.loads((p/'out/today-2.json').read_text())[0][0]=='tt2'
+              assert json.loads((p/'out/manifest.json').read_text())['chunks']==3
+          print('PASS: exact-ID matching, 7.0 inclusive, animation retained for per-profile filtering; episodes excluded, chunking')
           PY
       - name: Apple full scan preserves rated data and rejects incomplete replacement
         run: |
