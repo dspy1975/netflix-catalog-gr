@@ -161,7 +161,14 @@ def refresh_netflix(pages, daily_budget):
                 t["imdb"]=imdb if re.fullmatch(r"tt\d+",imdb) else ""
                 t["link"]=next((o.get("link") for o in links if o.get("link")),"")
                 checked=checked or bool(t['rating'] is not None) or attr(existing.split('>',1)[0],'data-rating-checked')=='true'
-                rows[ident]=article(t,cycle,checked)
+                rendered=article(t,cycle,checked)
+                if existing:
+                    for name in ("data-original-language","data-tmdb-checked","data-description-el-source"):
+                        value=attr(existing.split(">",1)[0],name)
+                        if value: rendered=rendered.replace("<article ",'<article '+name+'="'+esc(value)+'" ',1)
+                    greek_desc=re.search(r'<p class="description-el">[^<]*</p>',existing)
+                    if greek_desc: rendered=rendered.replace("</article>",greek_desc[0]+"</article>",1)
+                rows[ident]=rendered
             used+=1
             cursor=next_cursor or ""
             if not has_more:
@@ -198,6 +205,11 @@ def refresh_netflix(pages, daily_budget):
         label="Σταδιακή εισαγωγή πραγματικών τίτλων — όχι ακόμη πλήρης κατάλογος."
     shell=shell.replace("Μερική επιλογή πραγματικών τίτλων — όχι πλήρης κατάλογος.",label)
     tag='<main data-cycle="'+esc(cycle)+'" data-cursor="'+esc(cursor)+'" data-baseline="'+str(baseline)+'" data-completed-at="'+esc(completed_at)+'" data-complete="'+str(complete).lower()+'" data-in-progress="'+str(in_progress).lower()+'">'
+    for lang in ("en","ko"):
+        for suffix in ("cursor","done"):
+            name="data-lang-"+lang+"-"+suffix
+            value=attr(main_tag,name)
+            if value: tag=tag[:-1]+' '+name+'="'+esc(value)+'">'
     shell=shell.replace("<main>\n</main>",tag+"\n"+"\n".join(rows.values())+"\n</main>")
     if shell.count("<article")!=len(rows): raise Stop("Rendered row-count mismatch")
     tmp=path.with_suffix(".tmp")
@@ -272,11 +284,164 @@ def enrich_missing(budget, filename="catalog-view.html"):
     print("IMDb titles checked:",count)
 
 
+
+def localize_catalogs(limit=280):
+    """Enrich public display metadata without changing membership or IMDb IDs."""
+    import os
+    import unicodedata
+    from urllib.parse import urlencode
+    key=os.environ.get("TMDB_API_KEY","").strip()
+    paths=[ROOT/"catalog-view.html",ROOT/"other-view.html"]
+    docs={p:p.read_text(encoding="utf-8") for p in paths if p.exists()}
+    articles={p:re.findall(r'<article\b[^>]*>[\s\S]*?</article>',v) for p,v in docs.items()}
+    def put_attr(row,name,value):
+        head,rest=row.split(">",1)
+        head=re.sub(r'\s'+re.escape(name)+r'="[^"]*"','',head)
+        return head+' '+name+'="'+esc(value)+'">'+rest
+    def get_span(row,cls):
+        m=re.search(r'class="'+re.escape(cls)+r'">([^<]*)</',row)
+        return html.unescape(m[1]).strip() if m else ""
+    def set_span(row,cls,value):
+        return row.replace("</article>",'<p class="'+cls+'">'+esc(value)+'</p></article>',1)
+    def greek(value):
+        letters=[c for c in value if c.isalpha()]
+        return bool(letters) and sum("GREEK" in unicodedata.name(c,"") for c in letters)/len(letters)>.35
+    # Source search filters are authoritative for original-language membership.
+    # Persist per-language cursor in the existing catalog page; never infer from titles or dubbing.
+    p=ROOT/"catalog-view.html"
+    classified=0
+    if p in docs:
+        main=(re.search(r'<main\b[^>]*>',docs[p]) or [""])[0]
+        lookup={title_key(a):i for i,a in enumerate(articles[p])}
+        for lang in ("ko","en"):
+            if attr(main,"data-lang-"+lang+"-done")=="true": continue
+            cursor=attr(main,"data-lang-"+lang+"-cursor")
+            seen={cursor} if cursor else set()
+            for _ in range(14):
+                params={"country":"gr","catalogs":"netflix.subscription","series_granularity":"show","show_original_language":lang}
+                if cursor: params["cursor"]=cursor
+                try:
+                    data=motn("shows/search/filters",params)
+                    shows=data.get("shows")
+                    more=data.get("hasMore")
+                    nxt=data.get("nextCursor") if more else ""
+                    if not isinstance(shows,list) or not isinstance(more,bool) or (more and (not nxt or nxt in seen)): raise Stop("Invalid language pagination")
+                    for show in shows:
+                        imdb=show.get("imdbId") or ""
+                        ident=imdb if re.fullmatch(r"tt\d+",imdb) else "motn:"+str(show.get("id",""))
+                        if ident not in lookup: continue
+                        i=lookup[ident]
+                        a=articles[p][i]
+                        if attr(a.split(">",1)[0],"data-original-language")!=lang:
+                            articles[p][i]=put_attr(a,"data-original-language",lang)
+                            classified+=1
+                    cursor=nxt or ""
+                    main=put_attr(main,"data-lang-"+lang+"-cursor",cursor)
+                    if not more:
+                        main=put_attr(main,"data-lang-"+lang+"-done","true")
+                        break
+                    seen.add(cursor)
+                    time.sleep(.25)
+                except Stop as exc:
+                    print("Original-language scan paused:",lang,str(exc))
+                    break
+        docs[p]=re.sub(r'<main\b[^>]*>',lambda _:main,docs[p],count=1)
+    print("Original-language memberships matched:",classified)
+    # TMDB localized lookup, if a valid secret is present. No key is exposed to the browser.
+    tmdb_ok=bool(key)
+    count=0
+    work=[]
+    for p,rows in articles.items():
+        for i,a in enumerate(rows):
+            desc=get_span(a,"description")
+            el=get_span(a,"description-el")
+            header=a.split(">",1)[0]
+            if (desc and not greek(desc) and not el) or not attr(header,"data-original-language"):
+                work.append((p,i))
+    # Prioritize the best-known titles; do not infer an original language from a translated plot.
+    def priority(pair):
+        a=articles[pair[0]][pair[1]]
+        try: return -float(get_span(a,"rating"))
+        except ValueError: return 1
+    work.sort(key=priority)
+    translate=[]
+    for p,i in work[:limit]:
+        a=articles[p][i]
+        ident=title_key(a)
+        header=a.split(">",1)[0]
+        if tmdb_ok and re.fullmatch(r"tt\d+",ident) and attr(header,"data-tmdb-checked")!="true":
+            params={"external_source":"imdb_id","language":"el-GR"}
+            headers={"Accept":"application/json"}
+            if key.startswith("eyJ"): headers["Authorization"]="Bearer "+key
+            else: params["api_key"]=key
+            try:
+                data=request("https://api.themoviedb.org/3/find/"+ident,params,headers)
+                results=data.get("movie_results" if '<span class="kind">Ταινία</span>' in a else "tv_results",[])
+                if len(results)==1:
+                    item=results[0]
+                    lang=item.get("original_language","")
+                    if re.fullmatch(r"[a-z]{2}",lang): a=put_attr(a,"data-original-language",lang)
+                    overview=item.get("overview","")
+                    if isinstance(overview,str) and greek(overview) and not get_span(a,"description-el"):
+                        a=set_span(a,"description-el",overview)
+                        a=put_attr(a,"data-description-el-source","tmdb")
+                a=put_attr(a,"data-tmdb-checked","true")
+                count+=1
+                time.sleep(.08)
+            except Stop as exc:
+                print("TMDB lookup paused:",str(exc))
+                tmdb_ok=False
+        articles[p][i]=a
+        desc=get_span(a,"description")
+        if desc and not greek(desc) and not get_span(a,"description-el"): translate.append((p,i,desc))
+    print("TMDB lookups:",count,"configured:",bool(key))
+    # Local offline model; original overview is never replaced.
+    if translate:
+        try:
+            import torch
+            from transformers import MarianMTModel, MarianTokenizer
+            model_name="Helsinki-NLP/opus-mt-en-el"
+            tok=MarianTokenizer.from_pretrained(model_name)
+            model=MarianMTModel.from_pretrained(model_name)
+            model.eval()
+            torch.set_num_threads(2)
+            translated=0
+            for offset in range(0,len(translate),8):
+                group=translate[offset:offset+8]
+                batch=tok([x[2] for x in group],return_tensors="pt",padding=True,truncation=True,max_length=512)
+                with torch.inference_mode():
+                    output=model.generate(**batch,max_new_tokens=512,num_beams=2)
+                for (p,i,_),value in zip(group,tok.batch_decode(output,skip_special_tokens=True)):
+                    if greek(value):
+                        a=articles[p][i]
+                        articles[p][i]=put_attr(set_span(a,"description-el",value),"data-description-el-source","machine")
+                        translated+=1
+            print("Greek machine translations:",translated)
+        except Exception as exc:
+            print("Greek translation unavailable:",type(exc).__name__)
+    for p,doc in docs.items():
+        it=iter(articles[p])
+        updated=re.sub(r'<article\b[^>]*>[\s\S]*?</article>',lambda _:next(it),doc)
+        old=p.read_text(encoding="utf-8")
+        if updated==old: continue
+        if updated.count("<article")!=old.count("<article"): raise Stop("Localization membership changed")
+        date=dt.datetime.now(dt.timezone.utc).isoformat()
+        updated=re.sub(r'<time datetime="[^"]*">[^<]*</time>','<time datetime="'+esc(date)+'">'+esc(date[:10])+'</time>',updated,count=1)
+        tmp=p.with_suffix(".tmp")
+        tmp.write_text(updated,encoding="utf-8")
+        tmp.replace(p)
+    print("Localization finished; original catalogue membership unchanged.")
+
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--pages",type=int,default=14)
     p.add_argument("--other",action="store_true")
+    p.add_argument("--localize",action="store_true")
     args=p.parse_args()
+    if args.localize:
+        localize_catalogs()
+        return
     if not 1<=args.pages<=14: raise Stop("Daily scan budget exceeded")
     daily_budget=[args.pages*20]
     ready=refresh_netflix(args.pages,daily_budget)
