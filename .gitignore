@@ -1,0 +1,3 @@
+
+# Generated protected assets must never be committed
+.cloudflare-assets/
