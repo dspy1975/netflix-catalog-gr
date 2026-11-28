@@ -1,0 +1,23 @@
+name: Catalog import preflight
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/import_catalog.py'
+      - '.github/workflows/catalog-preflight.yml'
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      MOTN_API_KEY: ${{ secrets.MOTN_API_KEY }}
+      OMDB_API_KEY: ${{ secrets.OMDB_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Python syntax
+        run: python3 -m py_compile scripts/import_catalog.py
+      - name: Test two Netflix pages and five IMDb lookups
+        run: python3 scripts/import_catalog.py --pages 2 --ratings 5
