@@ -1,14 +1,12 @@
-name: Publish selected catalog views
+name: Publish Netflix catalog incrementally
 on:
   workflow_dispatch:
   schedule:
-    - cron: '0 6 * * 1'
+    - cron: '15 6 * * *'
   push:
     branches: [main]
     paths:
       - '.github/workflows/publish-catalog-views.yml'
-      - 'scripts/render_catalog_views.py'
-      - 'scripts/import_catalog.py'
 permissions:
   contents: write
   pages: write
@@ -18,7 +16,7 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       MOTN_API_KEY: ${{ secrets.MOTN_API_KEY }}
       OMDB_API_KEY: ${{ secrets.OMDB_API_KEY }}
@@ -27,14 +25,18 @@ jobs:
       - name: Generate bounded, attributed web pages
         run: |
           python3 -m py_compile scripts/import_catalog.py scripts/render_catalog_views.py
-          python3 scripts/render_catalog_views.py
+          if [ "$(date -u +%u)" = "1" ]; then
+            python3 scripts/render_catalog_views.py --pages 14 --other
+          else
+            python3 scripts/render_catalog_views.py --pages 14
+          fi
       - name: Commit rendered web pages only
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add catalog-view.html other-view.html
           if git diff --cached --quiet; then exit 0; fi
-          git commit -m "Refresh selected Watch Catalog GR titles"
+          git commit -m "Refresh Watch Catalog GR titles incrementally"
           git pull --rebase origin main
           git push origin HEAD:main
       - name: Request Pages rebuild
