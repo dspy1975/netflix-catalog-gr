@@ -170,7 +170,7 @@ def refresh_netflix(pages, daily_budget):
                 checked=checked or bool(t['rating'] is not None) or attr(existing.split('>',1)[0],'data-rating-checked')=='true'
                 rendered=article(t,cycle,checked)
                 if existing:
-                    for name in ("data-original-language","data-tmdb-checked","data-description-el-source","data-country-checked","data-language-checked"):
+                    for name in ("data-original-language","data-tmdb-checked","data-description-el-source","data-country-checked","data-language-checked","data-added-at"):
                         value=attr(existing.split(">",1)[0],name)
                         if value: rendered=rendered.replace("<article ",'<article '+name+'="'+esc(value)+'" ',1)
                     greek_desc=re.search(r'<p class="description-el">[^<]*</p>',existing)
@@ -217,6 +217,8 @@ def refresh_netflix(pages, daily_budget):
         label="Σταδιακή εισαγωγή πραγματικών τίτλων — όχι ακόμη πλήρης κατάλογος."
     shell=shell.replace("Μερική επιλογή πραγματικών τίτλων — όχι πλήρης κατάλογος.",label)
     tag='<main data-cycle="'+esc(cycle)+'" data-cursor="'+esc(cursor)+'" data-baseline="'+str(baseline)+'" data-completed-at="'+esc(completed_at)+'" data-complete="'+str(complete).lower()+'" data-in-progress="'+str(in_progress).lower()+'">'
+    recent_checked=attr(main_tag,"data-recent-checked-at")
+    if recent_checked: tag=tag[:-1]+' data-recent-checked-at="'+esc(recent_checked)+'">'
     for lang in ("en","ko"):
         for suffix in ("cursor","done"):
             name="data-lang-"+lang+"-"+suffix
@@ -466,6 +468,79 @@ def localize_catalogs(limit=280):
     print("Localization finished; original catalogue membership unchanged.")
 
 
+def refresh_recent():
+    """Fetch recent Netflix GR show additions, independently of rating lookup.
+    Only write after all pages validate. Do not treat release year as arrival date.
+    """
+    path=ROOT/"catalog-view.html"
+    if not path.exists(): return
+    markup=path.read_text(encoding="utf-8")
+    head=(re.search(r'<main\b[^>]*>',markup) or [""])[0]
+    if attr(head,"data-complete")!="true": return
+    now=dt.datetime.now(dt.timezone.utc)
+    last=attr(head,"data-recent-checked-at")
+    if last:
+        try:
+            if now-dt.datetime.fromisoformat(last)<dt.timedelta(days=7): return
+        except ValueError: pass
+    cutoff=int((now-dt.timedelta(days=14)).timestamp())
+    latest={}
+    cursor=""
+    seen=set()
+    for _ in range(40):
+        params={"country":"gr","catalogs":"netflix.subscription","item_type":"show","change_type":"new","from":cutoff}
+        if cursor: params["cursor"]=cursor
+        data=motn("changes",params)
+        changes,shows,more=data.get("changes"),data.get("shows"),data.get("hasMore")
+        if not isinstance(changes,list) or not isinstance(shows,dict) or not isinstance(more,bool):
+            raise Stop("Invalid recent changes response")
+        for c in changes:
+            stamp=c.get("timestamp")
+            if c.get("changeType")!="new" or c.get("itemType")!="show" or c.get("streamingOptionType")!="subscription" or (c.get("service") or {}).get("id")!="netflix":
+                continue
+            if type(stamp) is not int or not cutoff<=stamp<=int(now.timestamp()): continue
+            show=shows.get(c.get("showId"))
+            if not isinstance(show,dict): raise Stop("Recent change missing show")
+            links=[o for o in show.get("streamingOptions",{}).get("gr",[]) if o.get("type")=="subscription" and o.get("service",{}).get("id")=="netflix"]
+            if not links: continue
+            imdb=show.get("imdbId") or ""
+            sid=show.get("id")
+            if not sid: raise Stop("Recent show missing stable ID")
+            ident=imdb if re.fullmatch(r"tt\d+",imdb) else "motn:"+str(sid)
+            if ident not in latest or stamp>latest[ident][0]: latest[ident]=(stamp,show,links)
+        if not more: break
+        cursor=data.get("nextCursor")
+        if not cursor or cursor in seen: raise Stop("Recent changes pagination did not advance")
+        seen.add(cursor)
+    else: raise Stop("Recent changes page limit exceeded")
+    def stamp_row(row,stamp):
+        header,rest=row.split(">",1)
+        header=re.sub(r'\sdata-added-at="[^"]*"','',header)
+        return header+' data-added-at="'+str(stamp)+'">'+rest
+    found=set()
+    def patch(m):
+        row=m[0]; ident=title_key(row)
+        if ident not in latest: return row
+        found.add(ident)
+        return stamp_row(row,latest[ident][0])
+    updated=re.sub(r'<article\b[^>]*>[\s\S]*?</article>',patch,markup)
+    extra=[]
+    for ident,(stamp,show,links) in latest.items():
+        if ident in found: continue
+        t=metadata(show,[0]); t["id"]=ident
+        t["imdb"]=ident if ident.startswith("tt") else ""
+        t["link"]=next((o.get("link") for o in links if o.get("link")),"")
+        extra.append(stamp_row(article(t,"",False),stamp))
+    if extra: updated=updated.replace("</main>","\n"+"\n".join(extra)+"\n</main>",1)
+    head_new=re.sub(r'\sdata-recent-checked-at="[^"]*"','',head)[:-1]+' data-recent-checked-at="'+esc(now.isoformat())+'">'
+    updated=updated.replace(head,head_new,1)
+    if updated.count("<article")!=markup.count("<article")+len(extra): raise Stop("Recent change membership validation failed")
+    date=now.isoformat()
+    updated=re.sub(r'<time datetime="[^"]*">[^<]*</time>','<time datetime="'+esc(date)+'">'+esc(date[:10])+'</time>',updated,count=1)
+    tmp=path.with_suffix(".tmp");tmp.write_text(updated,encoding="utf-8");tmp.replace(path)
+    print("Recent Netflix additions matched:",len(found),"new catalog records:",len(extra))
+
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--pages",type=int,default=14)
@@ -478,6 +553,8 @@ def main():
     if not 1<=args.pages<=14: raise Stop("Daily scan budget exceeded")
     daily_budget=[args.pages*20]
     ready=refresh_netflix(args.pages,daily_budget)
+    try: refresh_recent()
+    except Stop as exc: print("Recent additions retained:",str(exc))
     if daily_budget[0]>0: enrich_missing(daily_budget,"other-view.html")
     if daily_budget[0]>0: enrich_missing(daily_budget)
     if args.other and ready and daily_budget[0]>=140:
