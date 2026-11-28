@@ -1,6 +1,9 @@
 name: Verify catalog API connections
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/verify-streaming-api.yml']
   schedule:
     - cron: '0 6 * * 1'
 permissions:
@@ -12,6 +15,7 @@ jobs:
     env:
       MOTN_API_KEY: ${{ secrets.MOTN_API_KEY }}
       OMDB_API_KEY: ${{ secrets.OMDB_API_KEY }}
+      TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
     steps:
       - name: Verify Greece coverage
         run: |
@@ -54,4 +58,24 @@ jobs:
           except (KeyError, ValueError, TypeError, AssertionError):
               raise SystemExit("OMDb did not return a valid IMDb rating.") from None
           print("OMDb authentication and IMDb rating lookup verified.")
+          PY
+      - name: Verify TMDB metadata
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os, json, urllib.request, urllib.parse, urllib.error
+          key = os.environ.get("TMDB_API_KEY", "")
+          if not key:
+              raise SystemExit("TMDB_API_KEY is not configured in repository secrets.")
+          url = "https://api.themoviedb.org/3/movie/550?" + urllib.parse.urlencode({"api_key": key})
+          try:
+              with urllib.request.urlopen(url, timeout=30) as response:
+                  data = json.load(response)
+          except urllib.error.HTTPError as exc:
+              raise SystemExit(f"TMDB returned HTTP {exc.code}") from None
+          except Exception:
+              raise SystemExit("TMDB request failed.") from None
+          if data.get("id") != 550 or not data.get("title"):
+              raise SystemExit("Unexpected TMDB response.")
+          print("TMDB authentication and metadata lookup verified.")
           PY
