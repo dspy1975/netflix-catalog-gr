@@ -53,7 +53,7 @@ export default {
     }
     if(u.pathname==='/login')return new Response(null,{status:303,headers:{...headers,Location:'/'}});
     if(u.pathname==='/')u.pathname='/index.html';
-    if(!['/index.html','/catalog-view.html','/other-view.html'].includes(u.pathname))return new Response('Not found',{status:404,headers});
+    if(!['/index.html','/catalog-view.html','/other-view.html'].includes(u.pathname)&&!/^\/private-imdb\/(?:manifest|ratings|today-\d+)\.json$/.test(u.pathname))return new Response('Not found',{status:404,headers});
     const asset=await env.ASSETS.fetch(new Request(u,request));
     const h=new Headers(asset.headers);
     for(const [k,v] of Object.entries(headers))h.set(k,v);

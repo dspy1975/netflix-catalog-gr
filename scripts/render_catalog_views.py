@@ -33,36 +33,57 @@ def render(name,items):
     return "\n".join(out)+"\n"
 
 def refresh_other():
-    country=motn("countries/gr",{})
-    services=country.get("services",{})
-    available=set(services) if isinstance(services,dict) else {x.get("id") for x in services if isinstance(x,dict)}
-    wanted=["disney","apple","prime","mubi","curiosity","crunchyroll","zee5","hbo"]
-    if "netflix" not in available: raise Stop("Netflix missing from provider")
-    rows={}; memberships={}
-    for sid in wanted:
-        if sid not in available: continue
-        batch,_,pages=scan(sid,2 if sid=="netflix" else 1)
-        if not batch: continue
-        rows.update(batch); memberships[sid]=set(batch)
-        print(sid, len(batch), "titles;",pages,"pages")
-    budget=[250]
-    records={k:metadata(v,budget) for k,v in rows.items()}
-    other={}
-    for sid,ids in memberships.items():
-        if sid=="netflix": continue
-        for k in ids:
-            t=records[k]
-            if not t["imdb"] or t["rating"] is None or t["rating"]<7: continue
-            platforms=[p for p in t["platforms"] if p.lower()!="netflix"]
-            if not platforms: continue
-            options=rows[k].get("streamingOptions",{}).get("gr",[])
-            link=next((o["link"] for o in options if o.get("type")=="subscription" and o.get("service",{}).get("id")!="netflix" and o.get("link")),"")
-            other[t["imdb"]]=dict(t,platforms=platforms,link=link)
-    if not other: raise Stop("Refusing empty other-platform view")
-    outputs={"other-view.html":render("Worth Watching – From Other Platforms",other.values())}
-    for name,markup in outputs.items():
-        tmp=ROOT/(name+".tmp");tmp.write_text(markup,encoding="utf-8");tmp.replace(ROOT/name)
-    print("Rendered",len(other),"other titles rated 7+. Partial view only.")
+    # Apple TV only. A full source scan is independent of the OMDb quota.
+    rows, complete, pages = scan("apple", 60)
+    if not complete or not rows:
+        raise Stop("Apple scan incomplete; previous view retained")
+    path = ROOT/"other-view.html"
+    old = path.read_text(encoding="utf-8") if path.exists() else ""
+    previous = {title_key(a): a for a in re.findall(r'<article\b[^>]*>[\s\S]*?</article>', old) if title_key(a)}
+    records = {}
+    for show in rows.values():
+        t = metadata(show, [0])
+        ident = t.get("imdb")
+        if not ident or not re.fullmatch(r"tt\d+", ident):
+            continue
+        links = [o for o in show.get("streamingOptions",{}).get("gr",[]) if o.get("type")=="subscription" and o.get("service",{}).get("id")=="apple"]
+        if not links:
+            continue
+        t["platforms"] = ["Apple TV"]
+        t["link"] = next((o.get("link") for o in links if o.get("link")), "")
+        former = previous.get(ident,"")
+        for field, klass in [("languages","languages"),("countries","countries")]:
+            m = re.search(r'class="'+klass+r'">([^<]*)</span>',former)
+            if m: t[field] = [v for v in html.unescape(m[1]).split(" · ") if v]
+        m = re.search(r'class="rating">([0-9.]+)</span>',former)
+        if m:
+            value = float(m[1])
+            if 0 <= value <= 10: t["rating"] = value
+        m = re.search(r'class="watch-minutes">([0-9.]+)</span>',former)
+        if m and not t.get("watchMinutes"): t["watchMinutes"] = float(m[1])
+        records[ident] = t
+    if not records: raise Stop("No Apple titles with IMDb ID")
+    if 'data-complete="true"' in old and 'data-apple-only="true"' in old and len(records)<0.85*len(previous):
+        raise Stop("Anomalous Apple catalog reduction; previous view retained")
+    markup = render("Worth Watching – Apple TV", records.values()).replace("<main>",'<main data-complete="true" data-apple-only="true">',1)
+    markup = markup.replace("Μερική επιλογή πραγματικών τίτλων — όχι πλήρης κατάλογος.","Πλήρης ανάκτηση από την πηγή Apple TV Ελλάδας, για τίτλους με IMDb ID.")
+    # Keep existing verified localization when the same title is present.
+    def preserve(m):
+        row=m.group(0)
+        former=previous.get(title_key(row),"")
+        header=former.split(">",1)[0]
+        for name in ("data-original-language","data-description-el-source","data-country-checked","data-language-checked"):
+            value=attr(header,name)
+            if value: row=row.replace("<article>",'<article '+name+'="'+esc(value)+'">',1) if row.startswith("<article>") else row.replace("<article ",'<article '+name+'="'+esc(value)+'" ',1)
+        desc=re.search(r'<p class="description-el">[^<]*</p>',former)
+        if desc: row=row.replace("</article>",desc[0]+"</article>",1)
+        return row
+    markup=re.sub(r'<article\b[^>]*>[\s\S]*?</article>',preserve,markup)
+    tmp=path.with_suffix(".tmp")
+    tmp.write_text(markup,encoding="utf-8")
+    tmp.replace(path)
+    print("Apple complete:",len(records),"IMDb IDs;",pages,"pages; existing ratings preserved.")
+
 
 # Resume the existing, human-facing Netflix page; do not export raw API responses.
 def attr(markup,name):
@@ -557,7 +578,7 @@ def main():
     except Stop as exc: print("Recent additions retained:",str(exc))
     if daily_budget[0]>0: enrich_missing(daily_budget,"other-view.html")
     if daily_budget[0]>0: enrich_missing(daily_budget)
-    if args.other and ready and daily_budget[0]>=140:
+    if args.other:
         try: refresh_other()
         except Stop as exc: print("Other catalog retained:",str(exc))
 
